@@ -1,5 +1,11 @@
 # code-review-tui
 
+## 0.15.0
+
+### Minor Changes
+
+- [#99](https://github.com/eli0shin/code-review-tui/pull/99) [`7256996`](https://github.com/eli0shin/code-review-tui/commit/725699656eddb1f68448acb291bd4e08bd4a6952) Thanks [@eli0shin](https://github.com/eli0shin)! - Read the frontend selection from herdr-frontend's own configuration directory, `${XDG_CONFIG_HOME:-$HOME/.config}/herdr-frontend/frontend`. The old `${XDG_CONFIG_HOME:-$HOME/.config}/herdr/frontend` file is no longer read; move its contents to the new path to keep driving herdr-frontend.
+
 ## 0.14.0
 
 ### Minor Changes
