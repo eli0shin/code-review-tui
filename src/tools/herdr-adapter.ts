@@ -370,6 +370,7 @@ async function terminalEnded(
   );
 }
 
+// The selection file lives in herdr-frontend's own configuration directory.
 // Missing, unreadable, or unknown contents select the Herdr app.
 async function selectedApp(
   environment: Readonly<NodeJS.ProcessEnv>
@@ -380,7 +381,7 @@ async function selectedApp(
   if (configHome === undefined) return 'herdr-app';
   try {
     const selection = await readFile(
-      join(configHome, 'herdr', 'frontend'),
+      join(configHome, 'herdr-frontend', 'frontend'),
       'utf8'
     );
     return selection.trim() === 'herdr-frontend'

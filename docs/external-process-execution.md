@@ -84,7 +84,7 @@ The Herdr app is a separate product: herdr-core runs its terminals, and the `her
 
 ### Frontend selection
 
-herdr-frontend is another window over herdr-core. Its `herdr-frontend ls | do` CLI takes the same arguments and returns the same JSON and exit codes as `herdr-app`, but it serves only some commands: not `tab.new`, `pane.focus`, or `terminal.kill`. The file `${XDG_CONFIG_HOME:-$HOME/.config}/herdr/frontend` names the app to drive (an empty `XDG_CONFIG_HOME` counts as unset). Whitespace around its contents is ignored. `herdr-frontend` selects herdr-frontend. A missing or unreadable file, or any other contents, selects the Herdr app. `review` reads the file for each action, so a switch applies to the next action without restarting `review`.
+herdr-frontend is another window over herdr-core. Its `herdr-frontend ls | do` CLI takes the same arguments and returns the same JSON and exit codes as `herdr-app`, but it serves only some commands: not `tab.new`, `pane.focus`, or `terminal.kill`. The file `${XDG_CONFIG_HOME:-$HOME/.config}/herdr-frontend/frontend` names the app to drive (an empty `XDG_CONFIG_HOME` counts as unset). Whitespace around its contents is ignored. `herdr-frontend` selects herdr-frontend. A missing or unreadable file, or any other contents, selects the Herdr app. `review` reads the file for each action, so a switch applies to the next action without restarting `review`.
 
 With herdr-frontend selected, each action executes these commands directly from `PATH` without a shell around the CLI process:
 

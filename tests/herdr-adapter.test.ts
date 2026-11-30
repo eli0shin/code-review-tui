@@ -579,6 +579,19 @@ if (args[0] === 'get') {
     expect((await calls())[0]).toEqual(['ls']);
   });
 
+  test('ignores a frontend selection in the Herdr configuration directory', async () => {
+    await mkdir(join(directory, 'config', 'herdr'), { recursive: true });
+    await writeFile(
+      join(directory, 'config', 'herdr', 'frontend'),
+      'herdr-frontend\n'
+    );
+    const herdr = createAppAdapter({});
+
+    expect(await herdr.openReviewCommand(pullRequest)).toEqual({ ok: true });
+
+    expect((await calls())[0]).toEqual(['ls']);
+  });
+
   test('opens the Review Command in a herdr-frontend tab started by herdr-core when the selection file names it', async () => {
     await selectFrontend('  herdr-frontend\n');
     const herdr = createAppAdapter({
@@ -667,9 +680,9 @@ if (args[0] === 'get') {
 
   test('reads the frontend selection under HOME when XDG_CONFIG_HOME is empty', async () => {
     const home = join(directory, 'home');
-    await mkdir(join(home, '.config', 'herdr'), { recursive: true });
+    await mkdir(join(home, '.config', 'herdr-frontend'), { recursive: true });
     await writeFile(
-      join(home, '.config', 'herdr', 'frontend'),
+      join(home, '.config', 'herdr-frontend', 'frontend'),
       'herdr-frontend\n'
     );
     const herdr = createAppAdapter({}, { XDG_CONFIG_HOME: '', HOME: home });
@@ -962,6 +975,9 @@ function createAppAdapter(
 }
 
 async function selectFrontend(contents: string): Promise<void> {
-  await mkdir(join(directory, 'config', 'herdr'), { recursive: true });
-  await writeFile(join(directory, 'config', 'herdr', 'frontend'), contents);
+  await mkdir(join(directory, 'config', 'herdr-frontend'), { recursive: true });
+  await writeFile(
+    join(directory, 'config', 'herdr-frontend', 'frontend'),
+    contents
+  );
 }
