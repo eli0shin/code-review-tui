@@ -59,8 +59,13 @@ export function stripHtml(body: string): string {
     if (prose.length > 0) output.push(stripProse(prose));
     prose = [];
   };
-  // CommonMark replaces U+0000, which frees it to mark converted images.
-  for (const line of body.replaceAll(imageMarker, '\uFFFD').split('\n')) {
+  // CommonMark treats every line ending as a newline and replaces U+0000,
+  // which frees it to mark converted images.
+  const normalized = body
+    .replaceAll('\r\n', '\n')
+    .replaceAll('\r', '\n')
+    .replaceAll(imageMarker, '\uFFFD');
+  for (const line of normalized.split('\n')) {
     const marker = fencePattern.exec(line)?.[1];
     if (fence === undefined) {
       if (marker === undefined) {
@@ -101,8 +106,11 @@ const markdownImageLinePattern = new RegExp(
 // table boundaries. Only image handling depends on the line a match starts on.
 function stripProse(lines: readonly string[]): string {
   const tableRows = findTableRows(lines);
+  const codeLines = findInlineCodeLines(lines);
   const placed = lines.map((line, index) =>
-    !tableRows[index] && markdownImageLinePattern.test(line)
+    !tableRows[index] &&
+    !codeLines.has(index) &&
+    markdownImageLinePattern.test(line)
       ? `\n${line}\n`
       : line
   );
@@ -148,6 +156,18 @@ function imageMarkdown(tag: string): string {
   if (source === undefined || /[\s<>]/.test(source)) return '';
   const alt = escapeMarkdown(attributes?.get('alt') ?? '');
   return `${imageMarker}![${alt}](<${source}>)${imageMarker}`;
+}
+
+// The lines inside inline code that spans lines, which stay as written.
+function findInlineCodeLines(lines: readonly string[]): ReadonlySet<number> {
+  const text = lines.join('\n');
+  const inside = new Set<number>();
+  for (const match of text.matchAll(new RegExp(inlineCode, 'g'))) {
+    const first = text.slice(0, match.index).split('\n').length - 1;
+    const last = first + match[0].split('\n').length - 1;
+    for (let line = first; line <= last; line++) inside.add(line);
+  }
+  return inside;
 }
 
 // A table is a header row containing a pipe, a delimiter row, and the rows

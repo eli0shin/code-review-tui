@@ -230,15 +230,14 @@ function imageCellSize({
   readonly maxWidth: number;
   readonly maxHeight: number;
 }): { readonly width: number; readonly height: number } {
-  const rowsPerColumn = (pixelHeight * cell.width) / (pixelWidth * cell.height);
-  const width = Math.min(maxWidth, Math.ceil(pixelWidth / cell.width));
-  const height = Math.round(width * rowsPerColumn);
-  if (height <= maxHeight) {
-    return { width: Math.max(1, width), height: Math.max(1, height) };
-  }
+  const scale = Math.min(
+    1,
+    (maxWidth * cell.width) / pixelWidth,
+    (maxHeight * cell.height) / pixelHeight
+  );
   return {
-    width: Math.max(1, Math.round(maxHeight / rowsPerColumn)),
-    height: Math.max(1, maxHeight),
+    width: Math.max(1, Math.round((pixelWidth * scale) / cell.width)),
+    height: Math.max(1, Math.round((pixelHeight * scale) / cell.height)),
   };
 }
 

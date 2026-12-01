@@ -26,7 +26,7 @@ export async function sourceImage(
 
 /**
  * A PNG of the image scaled to `target`, or with fewer pixels when that PNG
- * would exceed `maxDisplayPngBytes`. An image that already fits the target
+ * would exceed `maxDisplayPngBytes`, or `undefined` when no PNG fits. An image that already fits the target
  * keeps its own pixels, and a PNG that also fits the budget is sent as it is.
  * The terminal scales the PNG to the cells it is placed in.
  */
@@ -46,13 +46,11 @@ export async function displayPng(
       .png()
       .bytes()
       .catch(() => undefined);
-    if (
-      png === undefined ||
-      png.length <= maxDisplayPngBytes ||
-      attempt === 4 ||
-      (size.width === 1 && size.height === 1)
-    ) {
-      return png;
+    if (png === undefined || png.length <= maxDisplayPngBytes) return png;
+    // Metadata such as a color profile survives scaling, so fewer pixels
+    // cannot always reach the budget; such an image is not shown.
+    if (attempt === 4 || (size.width === 1 && size.height === 1)) {
+      return undefined;
     }
     // PNG size tracks pixel count; aim a little under so one retry usually
     // suffices.

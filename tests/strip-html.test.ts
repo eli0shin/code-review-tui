@@ -107,6 +107,21 @@ describe('stripHtml', () => {
     );
   });
 
+  test('finds image lines in bodies saved with CRLF line endings', () => {
+    expect(
+      stripHtml(
+        'Before:\r\n![shot](https://x/s.png)\r\n<img src="https://x/t.png">\r\nAfter.'
+      )
+    ).toBe(
+      'Before:\n\n![shot](https://x/s.png)\n\n\n![](<https://x/t.png>)\n\nAfter.'
+    );
+  });
+
+  test('leaves image syntax inside multi-line inline code as code', () => {
+    const body = 'Write `\n![shot](https://x/s.png)\n` to embed one.';
+    expect(stripHtml(body)).toBe(body);
+  });
+
   test('keeps authored text that resembles its image markers', () => {
     expect(stripHtml('`\u0000a\u0000` \ue000b\ue001 <img src="x">')).toBe(
       '`\ufffda\ufffd` \ue000b\ue001 '

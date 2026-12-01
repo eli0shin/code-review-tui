@@ -52,8 +52,16 @@ async function kittyTerminal({ reportCellSize = true } = {}) {
   if (reportCellSize) reportPixelSize();
   await Bun.sleep(50);
   written.length = 0;
+  let unmount = (): void => undefined;
   return {
     renderer,
+    onUnmount: (handler: () => void) => {
+      unmount = handler;
+    },
+    close: () => {
+      unmount();
+      renderer.destroy();
+    },
     reportPixelSize,
     output: () => Buffer.concat(written).toString('binary'),
     clear: () => {
@@ -93,7 +101,7 @@ const key = (placement: string, name: string) =>
 async function showImage(bytes: Uint8Array): Promise<Upload> {
   const terminal = await kittyTerminal();
   const sent = await nextUpload(terminal, bytes);
-  terminal.renderer.destroy();
+  terminal.close();
   return sent;
 }
 
@@ -113,7 +121,11 @@ function render(terminal: Terminal, bytes: Uint8Array): void {
       </box>
     );
   }
-  createRoot(terminal.renderer).render(<Body />);
+  const root = createRoot(terminal.renderer);
+  root.render(<Body />);
+  terminal.onUnmount(() => {
+    root.unmount();
+  });
 }
 
 async function nextUpload(
@@ -129,7 +141,7 @@ async function nextUpload(
     const sent = upload(terminal.output());
     if (sent !== undefined) return sent;
   }
-  terminal.renderer.destroy();
+  terminal.close();
   throw new Error('The image was never sent to the terminal');
 }
 
@@ -187,6 +199,17 @@ describe('Markdown images in a Kitty terminal', () => {
     ]);
   });
 
+  test('keeps a thin image at its own size', async () => {
+    const divider = png(4, 200, () => [30, 30, 30, 255]);
+
+    const sent = await showImage(divider);
+
+    // 200 pixels is 10 rows of 20; 4 pixels still needs one column.
+    expect([key(sent.placement, 'c'), key(sent.placement, 'r')]).toEqual([
+      1, 10,
+    ]);
+  });
+
   test('sends the image again at the new pixel size when the terminal reports its cell size late', async () => {
     const terminal = await kittyTerminal({ reportCellSize: false });
     const screenshot = png(1600, 1000, (x) =>
@@ -197,7 +220,7 @@ describe('Markdown images in a Kitty terminal', () => {
     const assumed = await nextUpload(terminal, screenshot);
     terminal.reportPixelSize();
     const reported = await nextUpload(terminal);
-    terminal.renderer.destroy();
+    terminal.close();
 
     expect([assumed.width, assumed.height]).toEqual([800, 496]);
     expect([reported.width, reported.height]).toEqual([1000, 620]);
