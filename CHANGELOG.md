@@ -1,5 +1,11 @@
 # code-review-tui
 
+## 0.16.0
+
+### Minor Changes
+
+- [#101](https://github.com/eli0shin/code-review-tui/pull/101) [`668c4de`](https://github.com/eli0shin/code-review-tui/commit/668c4deb03ac32dc3f3efec2cebfcfe0f36b6383) Thanks [@eli0shin](https://github.com/eli0shin)! - Show images in pull request descriptions and comments inline in pull request details. An image on a line of its own is drawn with the Kitty graphics protocol in terminals that support it, and loads through GitHub, so attachments to private repositories work. Images in tables still show their alt text, and images within text are still left out.
+
 ## 0.15.0
 
 ### Minor Changes
