@@ -2,6 +2,7 @@ import type { ReviewDecision } from '../domain/pull-request.ts';
 import type { GitHub, GitHubResult } from './types.ts';
 import { createQueueRepositoriesLoader } from './cli/queue-repositories.ts';
 import { createReviewQueueLoader } from './cli/review-queue.ts';
+import { loadImages } from './cli/images.ts';
 import { loadPullRequestDetails } from './cli/pull-request-details.ts';
 import { runGh, runGhp } from './cli/process.ts';
 
@@ -10,6 +11,7 @@ export function createGitHubCliAdapter(search: readonly string[]): GitHub {
     loadReviewQueue: createReviewQueueLoader(search),
     loadReviewQueueRepositories: createQueueRepositoriesLoader(search),
     loadPullRequestDetails,
+    loadImages,
     async openPullRequestInBrowser(url, signal) {
       return runGh(
         ['pr', 'view', url, '--web'],

@@ -88,6 +88,11 @@ function pullRequestDetails(
   };
 }
 
+// A 160×80 pixel red PNG.
+const redPng = Uint8Array.fromBase64(
+  'iVBORw0KGgoAAAANSUhEUgAAAKAAAABQCAYAAACeXX40AAAAqUlEQVR42u3SMQ0AAAjAsPk3DSZIeHrUwLKmBr4kAgbEgGBADAgGxIBgQAwIBsSAYEAMCAbEgGBADAgGxIBgQAwIBsSAYEAMCAbEgGBADAgGxIBgQAyIAYXAgBgQDIgBwYAYEAyIAcGAGBAMiAHBgBgQDIgBwYAYEAyIAcGAGBAMiAHBgBgQDIgBwYAYEAyIATEgGBADggExIBgQA4IBMSAYEAOCATEg3FjaF6HORKolVwAAAABJRU5ErkJggg=='
+);
+
 function success<Value>(value: Value): GitHubResult<Value> {
   return { ok: true, value };
 }
@@ -96,12 +101,15 @@ function success<Value>(value: Value): GitHubResult<Value> {
 // exercised through the production adapter in review-queue-search.test.tsx.
 type GitHub = Omit<
   ProductionGitHub,
-  'openPullRequestInBrowser' | 'loadReviewQueue' | 'loadReviewQueueRepositories'
+  | 'openPullRequestInBrowser'
+  | 'loadReviewQueue'
+  | 'loadReviewQueueRepositories'
+  | 'loadImages'
 > &
   Partial<
     Pick<
       ProductionGitHub,
-      'openPullRequestInBrowser' | 'loadReviewQueueRepositories'
+      'openPullRequestInBrowser' | 'loadReviewQueueRepositories' | 'loadImages'
     >
   > & {
     loadReviewQueue(
@@ -116,6 +124,7 @@ function withPages(github: GitHub): ProductionGitHub {
       github.openPullRequestInBrowser ?? unusedOpenPullRequestInBrowser,
     loadReviewQueueRepositories:
       github.loadReviewQueueRepositories ?? (async () => success([])),
+    loadImages: github.loadImages ?? unusedLoadImages,
     async loadReviewQueue(...args) {
       const result = await github.loadReviewQueue(...args);
       return result.ok
@@ -124,6 +133,12 @@ function withPages(github: GitHub): ProductionGitHub {
     },
   };
 }
+
+const unusedLoadImages = async (): Promise<
+  GitHubResult<readonly (Uint8Array | undefined)[]>
+> => {
+  throw new Error('Images are not part of this page test');
+};
 
 const unusedOpenPullRequestInBrowser = async (): Promise<
   GitHubResult<void>
@@ -1713,6 +1728,91 @@ describe('Review Queue page loading', () => {
     view.renderer.destroy();
   });
 
+  test('shows images on their own lines as pictures, loaded together through GitHub, and names images it cannot show', async () => {
+    const loadImages = jest.fn(
+      async (
+        _pullRequestUrl: string,
+        urls: readonly string[],
+        _signal: AbortSignal
+      ): Promise<GitHubResult<readonly (Uint8Array | undefined)[]>> =>
+        success(
+          urls.map((url) => (url.endsWith('red.png') ? redPng : undefined))
+        )
+    );
+    const github = {
+      async loadReviewQueue() {
+        return success([pullRequest]);
+      },
+      async loadPullRequestDetails() {
+        return {
+          ...detailSources({
+            ...pullRequestDetails('Details'),
+            body: [
+              'Before the change:',
+              '<p align="center"><img alt="Red square" src="https://github.com/user-attachments/assets/red.png"></p>',
+              'Inline <img alt="Hidden icon" src="https://x/icon.png"> text.',
+            ].join('\n'),
+          }),
+          issueComments: success([
+            {
+              id: 'screenshot',
+              author: 'octocat',
+              createdAt: '2026-08-21T10:00:00Z',
+              body: [
+                'After the change:',
+                '[![Missing shot](https://x/missing.png)](https://x/full.png)',
+                '<img alt="Gone &amp; lost (v2)" src="https://x/gone.png">',
+              ].join('\n'),
+            },
+          ]),
+        };
+      },
+      loadImages,
+      async submitReview() {
+        throw new Error('No submission expected');
+      },
+    } satisfies GitHub;
+    const view = await testRender(reviewQueuePage(github), {
+      width: 100,
+      height: 60,
+    });
+    await view.waitForFrame((frame) => frame.includes('Improve widgets'));
+    await act(async () => {
+      view.mockInput.pressEnter();
+      await Bun.sleep(0);
+    });
+    const frame = await view.waitForFrame(
+      (frame) =>
+        frame.includes('█'.repeat(20)) &&
+        frame.includes('Image unavailable: Missing shot') &&
+        frame.includes('Image unavailable: Gone & lost (v2)')
+    );
+    const lines = frame.split('\n');
+    const before = lines.findIndex((line) =>
+      line.includes('Before the change:')
+    );
+    // 160×80 pixels at the assumed 8-pixel cells, which are twice as tall as wide.
+    for (const row of [2, 3, 4, 5, 6]) {
+      expect(lines[before + row]).toMatch(/^ {2}█{20} /);
+    }
+    expect(lines[before + 7]?.trim()).toBe('');
+    expect(lines[before + 8]?.trim()).toBe('Inline  text.');
+    expect(frame).not.toContain('Red square');
+    expect(frame).not.toContain('Hidden icon');
+    expect(loadImages.mock.calls).toEqual([
+      [
+        pullRequest.url,
+        [
+          'https://github.com/user-attachments/assets/red.png',
+          'https://x/missing.png',
+          'https://x/gone.png',
+        ],
+        expect.any(AbortSignal),
+      ],
+    ]);
+    view.renderer.destroy();
+  });
+
   test('renders all GitHub-authored bodies as Markdown and keeps context as text while scrolling', async () => {
     const details = {
       ...pullRequestDetails('**Literal metadata title**'),
@@ -2140,9 +2240,10 @@ describe('Pull request detail actions', () => {
       expect(openReviewCommand).toHaveBeenCalledWith(pullRequest);
       expect(view.captureCharFrame()).toContain('Captured action target');
       await act(async () => view.mockInput.pressKey('END'));
-      const footer = await view.waitForFrame((frame) =>
-        frame.includes('submit')
-      );
+      // The footer wraps, so its hints are read as one line of words.
+      const footer = (
+        await view.waitForFrame((frame) => frame.includes('submit'))
+      ).replace(/\s+/g, ' ');
       expect(footer).toContain(`${bindings.openInBrowser[0]} browser`);
       expect(footer).toContain(`${bindings.openDiff[0]} diff`);
       expect(footer).toContain(`${bindings.runReviewCommand[0]} review`);

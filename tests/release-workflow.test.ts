@@ -3,6 +3,9 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { parse } from 'yaml';
 
+// Linux artifacts link only OpenTUI's glibc library; musl is unsupported.
+const glibcOnly = `--define process.env.OPENTUI_LIBC='"glibc"'`;
+
 const workflowPath = join(import.meta.dir, '../.github/workflows/version.yml');
 const ciWorkflowPath = join(import.meta.dir, '../.github/workflows/ci.yml');
 const releaseCondition = "steps.check-release.outputs.needs_binaries == 'true'";
@@ -108,7 +111,7 @@ describe('release workflow', () => {
     );
     expect(commands).toContain('bun install --frozen-lockfile');
     expect(commands).toContain(
-      'bun build src/cli.tsx --compile --target=${{ matrix.target }} --outfile ${{ matrix.artifact }}'
+      `bun build src/cli.tsx --compile ${glibcOnly} --target=\${{ matrix.target }} --outfile \${{ matrix.artifact }}`
     );
     expect(commands).toContain('./${{ matrix.artifact }} --version');
   });
@@ -161,7 +164,7 @@ describe('release workflow', () => {
       [releaseSteps[6], 'bun-darwin-arm64', artifacts[3]],
     ] as const) {
       expect(step.run).toBe(
-        `bun build src/cli.tsx --compile --target=${target} --outfile ${artifact}`
+        `bun build src/cli.tsx --compile ${glibcOnly} --target=${target} --outfile ${artifact}`
       );
     }
 

@@ -54,6 +54,7 @@ export function QueueOverlays({
           ref={details.viewportRef}
           target={details.target}
           sources={details.query.data}
+          loadImages={details.loadImages}
           loading={details.query.isPending || details.query.isFetching}
           notice={feedback.notice}
           herdrActionFailure={feedback.herdrActionFailure}

@@ -11,6 +11,7 @@ import {
   type ConversationComment,
   type ConversationEntry,
 } from './conversation.ts';
+import type { LoadImage } from './images.ts';
 import { InlineCommentSourcePanel } from './inline-source.tsx';
 import { MarkdownBody } from './markdown.tsx';
 import { DetailSection, Unavailable } from './section.tsx';
@@ -18,10 +19,12 @@ import { DetailSection, Unavailable } from './section.tsx';
 export function ConversationSection({
   sources,
   syntaxStyle,
+  loadImage,
   theme,
 }: {
   readonly sources: PullRequestDetailSources | undefined;
   readonly syntaxStyle: SyntaxStyle;
+  readonly loadImage: LoadImage;
   readonly theme: SystemTheme | undefined;
 }) {
   const reviews = sources?.reviews;
@@ -49,6 +52,7 @@ export function ConversationSection({
           key={entry.key}
           entry={entry}
           syntaxStyle={syntaxStyle}
+          loadImage={loadImage}
           theme={theme}
         />
       ))}
@@ -68,10 +72,12 @@ const resolvedThreadOpacity = 0.5;
 function ConversationItem({
   entry,
   syntaxStyle,
+  loadImage,
   theme,
 }: {
   readonly entry: ConversationEntry;
   readonly syntaxStyle: SyntaxStyle;
+  readonly loadImage: LoadImage;
   readonly theme: SystemTheme | undefined;
 }) {
   const resolvedTheme = theme ?? fallbackSystemTheme;
@@ -122,6 +128,7 @@ function ConversationItem({
                 <MarkdownBody
                   body={conversationBody(comment)}
                   syntaxStyle={syntaxStyle}
+                  loadImage={loadImage}
                   theme={resolvedTheme}
                   fallbackFiletype={entry.codeFiletype}
                 />
@@ -147,6 +154,7 @@ function ConversationItem({
             spaceBefore
             body={conversationBody(entry)}
             syntaxStyle={syntaxStyle}
+            loadImage={loadImage}
             theme={resolvedTheme}
           />
         </>

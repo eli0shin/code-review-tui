@@ -84,7 +84,7 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Build native artifact
-        run: bun build src/cli.tsx --compile --target=${{ matrix.target }} --outfile ${{ matrix.artifact }}
+        run: bun build src/cli.tsx --compile --define process.env.OPENTUI_LIBC='"glibc"' --target=${{ matrix.target }} --outfile ${{ matrix.artifact }}
 
       - name: Start native artifact
         run: ./${{ matrix.artifact }} --version

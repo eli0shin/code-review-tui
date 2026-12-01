@@ -2,7 +2,7 @@ import { TextAttributes, type ScrollBoxRenderable } from '@opentui/core';
 import { useEffect } from 'react';
 import type { EffectiveKeyBindings } from '../../configuration/index.ts';
 import type { PullRequestSummary } from '../../domain/pull-request.ts';
-import type { PullRequestDetailSources } from '../../github/types.ts';
+import type { GitHub, PullRequestDetailSources } from '../../github/types.ts';
 import { fallbackSystemTheme, type SystemTheme } from '../terminal/theme.ts';
 import { formatBindings, pullRequestActionHints } from '../terminal/keys.ts';
 import { herdrFailureMessage } from '../terminal/diagnostics.tsx';
@@ -10,6 +10,7 @@ import type {
   QueueNotice,
   HerdrActionFailure,
 } from '../review-queue/use-queue-feedback.ts';
+import { usePullRequestImages } from './images.ts';
 import { useMarkdownStyle } from './markdown.tsx';
 import { MetadataSection } from './metadata-section.tsx';
 import { ReviewersSection } from './reviewers-section.tsx';
@@ -21,6 +22,7 @@ export function PullRequestDetailsModal({
   ref,
   target,
   sources,
+  loadImages,
   loading,
   notice,
   herdrActionFailure,
@@ -30,6 +32,7 @@ export function PullRequestDetailsModal({
   readonly ref: React.RefObject<ScrollBoxRenderable | null>;
   readonly target: PullRequestSummary;
   readonly sources: PullRequestDetailSources | undefined;
+  readonly loadImages: GitHub['loadImages'];
   readonly loading: boolean;
   readonly notice: QueueNotice | undefined;
   readonly herdrActionFailure: HerdrActionFailure | undefined;
@@ -37,6 +40,7 @@ export function PullRequestDetailsModal({
   readonly theme: SystemTheme | undefined;
 }) {
   const markdownStyle = useMarkdownStyle(theme ?? fallbackSystemTheme);
+  const loadImage = usePullRequestImages(loadImages, target.url);
   useEffect(() => {
     if (notice !== undefined || herdrActionFailure !== undefined) {
       ref.current?.scrollTo(0);
@@ -97,11 +101,13 @@ export function PullRequestDetailsModal({
       <DescriptionSection
         metadata={sources?.metadata}
         syntaxStyle={markdownStyle}
+        loadImage={loadImage}
         theme={theme}
       />
       <ConversationSection
         sources={sources}
         syntaxStyle={markdownStyle}
+        loadImage={loadImage}
         theme={theme}
       />
       <text fg={theme?.foreground} attributes={TextAttributes.DIM}>
