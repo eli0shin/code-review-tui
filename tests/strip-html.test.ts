@@ -120,6 +120,9 @@ describe('stripHtml', () => {
   test('leaves image syntax inside multi-line inline code as code', () => {
     const body = 'Write `\n![shot](https://x/s.png)\n` to embed one.';
     expect(stripHtml(body)).toBe(body);
+    expect(
+      stripHtml('Before:\n![Output of `review`](https://x/r.png)\nAfter.')
+    ).toBe('Before:\n\n![Output of `review`](https://x/r.png)\n\nAfter.');
   });
 
   test('keeps authored text that resembles its image markers', () => {

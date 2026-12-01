@@ -17,7 +17,10 @@ const cell = { width: 10, height: 20 };
 
 // A Kitty-capable terminal: it answers the graphics query and reports its
 // pixel size, and everything the renderer writes is kept.
-async function kittyTerminal({ reportCellSize = true } = {}) {
+async function kittyTerminal({
+  reportCellSize = true,
+  pixels = { width: columns * cell.width, height: rows * cell.height },
+} = {}) {
   const written: Buffer[] = [];
   const stdout = Object.assign(
     new Writable({
@@ -43,10 +46,7 @@ async function kittyTerminal({ reportCellSize = true } = {}) {
     exitOnCtrlC: false,
   });
   const reportPixelSize = () => {
-    stdin.emit(
-      'data',
-      Buffer.from(`\x1b[4;${rows * cell.height};${columns * cell.width}t`)
-    );
+    stdin.emit('data', Buffer.from(`\x1b[4;${pixels.height};${pixels.width}t`));
   };
   stdin.emit('data', Buffer.from('\x1b_Gi=31337;OK\x1b\\'));
   if (reportCellSize) reportPixelSize();
@@ -208,6 +208,20 @@ describe('Markdown images in a Kitty terminal', () => {
     expect([key(sent.placement, 'c'), key(sent.placement, 'r')]).toEqual([
       1, 10,
     ]);
+  });
+
+  test('takes cells as 8×16 pixels when the terminal reports a zero pixel size', async () => {
+    const terminal = await kittyTerminal({ pixels: { width: 0, height: 0 } });
+    const sent = await nextUpload(
+      terminal,
+      png(160, 80, () => [30, 30, 30, 255])
+    );
+    terminal.close();
+
+    expect([key(sent.placement, 'c'), key(sent.placement, 'r')]).toEqual([
+      20, 5,
+    ]);
+    expect([sent.width, sent.height]).toEqual([160, 80]);
   });
 
   test('sends the image again at the new pixel size when the terminal reports its cell size late', async () => {

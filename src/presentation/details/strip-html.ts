@@ -163,6 +163,8 @@ function findInlineCodeLines(lines: readonly string[]): ReadonlySet<number> {
   const text = lines.join('\n');
   const inside = new Set<number>();
   for (const match of text.matchAll(new RegExp(inlineCode, 'g'))) {
+    // Code within one line, such as in alt text, leaves the line's images.
+    if (!match[0].includes('\n')) continue;
     const first = text.slice(0, match.index).split('\n').length - 1;
     const last = first + match[0].split('\n').length - 1;
     for (let line = first; line <= last; line++) inside.add(line);

@@ -327,7 +327,11 @@ class MarkdownImageRenderable extends BoxRenderable {
     const terminalHeight = this.ctx.terminalHeight ?? 0;
     const resolution = this.ctx.resolution;
     const cell =
-      resolution && terminalWidth > 0 && terminalHeight > 0
+      resolution &&
+      resolution.width > 0 &&
+      resolution.height > 0 &&
+      terminalWidth > 0 &&
+      terminalHeight > 0
         ? {
             width: resolution.width / terminalWidth,
             height: resolution.height / terminalHeight,
