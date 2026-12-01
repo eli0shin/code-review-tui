@@ -43,6 +43,7 @@ export type GitHubOperation =
   | 'pullRequestChecks'
   | 'pullRequestIssueComments'
   | 'pullRequestReviewThreads'
+  | 'pullRequestImages'
   | 'openPullRequestInBrowser'
   | 'reviewSubmission';
 
@@ -114,6 +115,16 @@ export type GitHub = {
     signal: AbortSignal,
     options?: { readonly fresh?: boolean }
   ): Promise<PullRequestDetailSources>;
+  /**
+   * Each image's bytes, in the order of `imageUrls`, as GitHub shows the
+   * images in the pull request's repository. An image GitHub cannot serve is
+   * `undefined`.
+   */
+  loadImages(
+    pullRequestUrl: string,
+    imageUrls: readonly string[],
+    signal: AbortSignal
+  ): Promise<GitHubResult<readonly (Uint8Array | undefined)[]>>;
   openPullRequestInBrowser(
     url: string,
     signal: AbortSignal

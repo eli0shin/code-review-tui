@@ -83,6 +83,7 @@ export function usePullRequestDetails(github: GitHub) {
   return {
     target,
     query,
+    loadImages: github.loadImages,
     failures,
     errorsOpen,
     viewportRef,

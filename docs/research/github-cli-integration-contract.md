@@ -11,6 +11,7 @@ Read GitHub through [ghp](https://github.com/eli0shin/gh-proxy) and write throug
 | Load one cross-repository PR page  | `ghp search`                        |
 | List the repositories in a search  | `gh api graphql`                    |
 | Load pull request details          | `ghp pr details <pull-request-url>` |
+| Load images in pull request bodies | `gh api markdown`                   |
 | Create a Review Submission         | `gh pr review <pull-request-url>`   |
 | Mark a reviewed pull request stale | `ghp invalidate <pull-request-url>` |
 
@@ -130,6 +131,19 @@ The details fields have these uses:
 - Review threads provide inline comments and their complete line, reply, resolved, and outdated context.
 
 The adapter preserves all body strings exactly and does not parse Markdown. The Pull Request Details modal passes GitHub-authored bodies to OpenTUI's Markdown renderer.
+
+### Images
+
+An image on a line of its own in a GitHub-authored body is shown as a picture. Image URLs in bodies cannot be downloaded as written: an attachment to a private repository, `https://github.com/user-attachments/assets/<id>`, answers an unauthenticated request with 404 and a token-authenticated one with the sign-in page. GitHub's own pages show it through a signed `private-user-images.githubusercontent.com` URL that expires after five minutes, and show images from other hosts through its `camo.githubusercontent.com` proxy.
+
+Ask GitHub for those addresses by rendering the images in the pull request's repository, with every image the modal is about to show in one request:
+
+```text
+gh api --hostname <pull-request-host> markdown --input -
+{"mode":"gfm","context":"<owner>/<repo>","text":"![](<url-1>)\n\n![](<url-2>)"}
+```
+
+The response is HTML with one paragraph per image, in order, each holding an `img` whose `src` is the address to download. Download each address without credentials, and download nothing whose scheme is not `http` or `https`. Stop any download past 64 MiB, the size OpenTUI also refuses to load, since an image URL can name any file, such as a release asset. A different number of paragraphs fails every image in the request. An image whose download fails is unavailable on its own. Keep the downloaded bytes while the modal shows that pull request, so scrolling, refreshes, and expired signatures do not download an image again.
 
 ## Review Submission
 

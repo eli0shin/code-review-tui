@@ -172,6 +172,9 @@ const argv = process.argv.slice(2);
 appendFileSync(process.env.FAKE_GH_RECORD, JSON.stringify({ bin, argv, stdin, marker: process.env.REVIEW_TEST_MARKER }) + '\\n');
 if (process.env.FAKE_GH_MODE === 'wait') await Bun.sleep(30_000);
 if (process.env.FAKE_GH_MODE === 'signal') process.kill(process.pid, 'SIGTERM');
+if (bin === 'gh' && argv[0] === 'api' && process.env.FAKE_GH_API_STDOUT) {
+  await Bun.stdout.write(process.env.FAKE_GH_API_STDOUT);
+}
 if (bin === 'gh' && argv[0] === 'api' && process.env.FAKE_GH_API_PAGES) {
   // Each page's cursor names the next page's index.
   const pages = JSON.parse(process.env.FAKE_GH_API_PAGES);
@@ -205,6 +208,7 @@ afterEach(async () => {
   restoreEnvironment('FAKE_GHP_RESPONSES', originalResponses);
   delete process.env.FAKE_GH_RECORD;
   delete process.env.FAKE_GH_API_PAGES;
+  delete process.env.FAKE_GH_API_STDOUT;
   await rm(directory, { recursive: true, force: true });
 });
 
@@ -1152,6 +1156,72 @@ describe('GitHub CLI adapter contract', () => {
       { line: 50, startLine: 48, sourceLine: 47, sourceStartLine: null },
       { line: 50, startLine: 48, sourceLine: 47, sourceStartLine: null },
     ]);
+  });
+
+  test('downloads images from the addresses GitHub renders for them in the repository', async () => {
+    const png = new Uint8Array([137, 80, 78, 71]);
+    const server = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      fetch: (request) =>
+        new URL(request.url).pathname === '/signed.png' &&
+        new URL(request.url).searchParams.get('expires') === '1'
+          ? new Response(png)
+          : new Response('missing', { status: 404 }),
+    });
+    const host = `http://${server.hostname}:${server.port}`;
+    process.env.FAKE_GH_API_STDOUT = [
+      `<p dir="auto"><a href="${host}/signed.png?jwt=a&amp;expires=1"><img src="${host}/signed.png?jwt=a&amp;expires=1" alt="" style="max-width: 100%;"></a></p>`,
+      `<p dir="auto"><img src="${host}/gone.png" alt=""></p>`,
+      '<p dir="auto"><img src="file:///etc/hosts" alt=""></p>',
+    ].join('\n');
+    const urls = [
+      'https://github.example/user-attachments/assets/shot',
+      'https://example.com/gone.png',
+      'https://example.com/local.png',
+    ];
+
+    const result = await createGitHubCliAdapter([]).loadImages(
+      detailsJson.url,
+      urls,
+      new AbortController().signal
+    );
+
+    expect(result).toEqual({ ok: true, value: [png, undefined, undefined] });
+    const record = await readRecord();
+    expect(record?.argv).toEqual([
+      'api',
+      '--hostname',
+      'github.example',
+      'markdown',
+      '--input',
+      '-',
+    ]);
+    expect(JSON.parse(record?.stdin ?? '')).toEqual({
+      mode: 'gfm',
+      context: 'acme/widgets',
+      text: urls.map((url) => `![](<${url}>)`).join('\n\n'),
+    });
+    await server.stop(true);
+  });
+
+  test('fails image loading when GitHub does not render one paragraph per image', async () => {
+    process.env.FAKE_GH_API_STDOUT = '<p dir="auto"><img src="x"></p>';
+    const result = await createGitHubCliAdapter([]).loadImages(
+      detailsJson.url,
+      ['https://example.com/a.png', 'https://example.com/b.png'],
+      new AbortController().signal
+    );
+    expect(result).toEqual({
+      ok: false,
+      failure: {
+        kind: 'incompatibleData',
+        operation: 'pullRequestImages',
+        url: detailsJson.url,
+        diagnostic: 'GitHub rendered 1 paragraphs for 2 images',
+        stderr: '',
+      },
+    });
   });
 
   test('opens a canonical pull request URL in the default browser', async () => {

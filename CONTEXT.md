@@ -35,7 +35,7 @@ A GitHub pull request review with a message and one decision: comment, approve, 
 _Avoid_: Inline comment
 
 **GitHub-authored body**:
-A pull request description, issue comment body, submitted review body, or inline review comment body. The Pull Request Details modal renders it as Markdown. Metadata and inline code context are not GitHub-authored bodies.
+A pull request description, issue comment body, submitted review body, or inline review comment body. The Pull Request Details modal renders it as Markdown, and shows each image on a line of its own as a picture. Metadata and inline code context are not GitHub-authored bodies.
 _Avoid_: Plain-text body
 
 **Review thread**:

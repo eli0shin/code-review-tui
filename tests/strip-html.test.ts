@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { stripHtml } from '../src/presentation/details/strip-html.ts';
 
 describe('stripHtml', () => {
-  test('keeps text content but drops tags, links, images, and comments', () => {
+  test('keeps text content but drops tags, links, inline images, and comments', () => {
     expect(
       stripHtml(
         [
@@ -26,6 +26,8 @@ describe('stripHtml', () => {
         '| Vulnerability Finding Vulnerabilities | 2 Medium 1 Low |',
         '',
         '',
+        '![After table](<https://x/after.svg>)',
+        '',
         'View scan details in Wiz',
         '',
       ].join('\n')
@@ -38,6 +40,77 @@ describe('stripHtml', () => {
         'Intro\n\n<!--\n| Before | After |\n|--|--|\n| <img alt="old"> | x |\n-->\n\nRest'
       )
     ).toBe('Intro\n\n\n\nRest');
+  });
+
+  test('gives each line of images its own paragraph of Markdown images', () => {
+    expect(
+      stripHtml(
+        [
+          'Before:',
+          '<p align="center">',
+          '    <a href="https://x/full.png"><img width="300" alt="Old *layout*" src="https://x/old.png"></a>',
+          '    <img src="https://x/new.png?a=1&amp;b=2" alt="Before &amp; after"> <img src=\'https://x/side.png\'>',
+          '</p>',
+          'After: <img alt="inline" src="https://x/inline.png"> done',
+          '<img alt="no source"> <img src="https://x/with space.png">',
+        ].join('\n')
+      )
+    ).toBe(
+      [
+        'Before:',
+        '',
+        '',
+        '![Old \\*layout\\*](<https://x/old.png>)',
+        '',
+        '',
+        '![Before \\& after](<https://x/new.png?a=1&b=2>)',
+        '![](<https://x/side.png>)',
+        '',
+        '',
+        'After:  done',
+        '',
+      ].join('\n')
+    );
+  });
+
+  test('gives Markdown image lines their own paragraph and leaves other Markdown images alone', () => {
+    expect(
+      stripHtml(
+        [
+          'Before:',
+          '![Old](https://x/old.png) [![New](https://x/new.png "title")](https://x/full.png)',
+          '![Shot](https://x/shot(1).png)',
+          'After: ![inline](https://x/inline.png)',
+          '| a | b |',
+          '|--|--|',
+          '![cell](https://x/cell.png)',
+          '',
+          '    ![code](https://x/code.png)',
+        ].join('\n')
+      )
+    ).toBe(
+      [
+        'Before:',
+        '',
+        '![Old](https://x/old.png) [![New](https://x/new.png "title")](https://x/full.png)',
+        '',
+        '',
+        '![Shot](https://x/shot(1).png)',
+        '',
+        'After: ![inline](https://x/inline.png)',
+        '| a | b |',
+        '|--|--|',
+        '![cell](https://x/cell.png)',
+        '',
+        '    ![code](https://x/code.png)',
+      ].join('\n')
+    );
+  });
+
+  test('keeps authored text that resembles its image markers', () => {
+    expect(stripHtml('`\u0000a\u0000` \ue000b\ue001 <img src="x">')).toBe(
+      '`\ufffda\ufffd` \ue000b\ue001 '
+    );
   });
 
   test('escapes Markdown punctuation in table image alt text', () => {
