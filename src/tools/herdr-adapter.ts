@@ -39,14 +39,14 @@ type ProcessOutput = {
 
 // Herdr (the TUI) and the Herdr app are separate products. In the app, the
 // terminals run in herdr-core and `herdr-app` arranges them in tabs.
-// herdr-frontend is another window over herdr-core with the same `ls | do`
-// CLI; the frontend selection file names which of the two `review` drives.
-type AppProgram = 'herdr-app' | 'herdr-frontend';
+// Horde is another window over herdr-core with the same `ls | do` CLI; the
+// frontend selection file names which of the two `review` drives.
+type AppProgram = 'herdr-app' | 'horde';
 type HerdrProgram = 'herdr' | AppProgram | 'hc';
 
-// How long herdr-frontend may take to place a new terminal in its tab.
-const FRONTEND_TAB_TIMEOUT_MS = 5000;
-const FRONTEND_TAB_POLL_MS = 50;
+// How long Horde may take to place a new terminal in its tab.
+const HORDE_TAB_TIMEOUT_MS = 5000;
+const HORDE_TAB_POLL_MS = 50;
 
 type OpenTab = (
   action: TabAction,
@@ -226,8 +226,8 @@ async function openHerdrAppTab(
       tabScript(action, pullRequest, cleanup),
     ],
   };
-  if (app === 'herdr-frontend') {
-    return openFrontendTab(herdrEnvironment, tab);
+  if (app === 'horde') {
+    return openHordeTab(herdrEnvironment, tab);
   }
   const created = await runHerdr(
     ['do', 'tab.new', JSON.stringify(tab)],
@@ -238,10 +238,10 @@ async function openHerdrAppTab(
   return created.ok ? { ok: true } : created;
 }
 
-// herdr-frontend has no `tab.new`. herdr-core starts the terminal with the
+// Horde has no `tab.new`. herdr-core starts the terminal with the
 // labels that place it in a new tab of the space, then the window names the
 // tab and focuses its terminal once it shows it.
-async function openFrontendTab(
+async function openHordeTab(
   herdrEnvironment: Readonly<NodeJS.ProcessEnv>,
   tab: {
     readonly space: string;
@@ -277,11 +277,7 @@ async function openFrontendTab(
 
   // A command that returns at once can end before the window places or
   // focuses its terminal; it still ran, so that is not a failure.
-  const shown = await waitForFrontendTab(
-    herdrEnvironment,
-    tabId,
-    terminal.value
-  );
+  const shown = await waitForHordeTab(herdrEnvironment, tabId, terminal.value);
   if (shown === 'ended') return { ok: true };
   if (shown !== 'shown') {
     // Don't leave a command running where nothing shows it.
@@ -298,14 +294,14 @@ async function openFrontendTab(
     ['do', 'tab.rename', JSON.stringify({ id: tabId, name: tab.name })],
     herdrEnvironment,
     'createTab',
-    'herdr-frontend'
+    'horde'
   );
   const focus = rename.ok
     ? await runHerdr(
         ['do', 'agent.focus', JSON.stringify({ terminal: terminal.value })],
         herdrEnvironment,
         'focusTab',
-        'herdr-frontend'
+        'horde'
       )
     : rename;
   if (focus.ok || (await terminalEnded(herdrEnvironment, terminal.value))) {
@@ -314,23 +310,23 @@ async function openFrontendTab(
   return focus;
 }
 
-async function waitForFrontendTab(
+async function waitForHordeTab(
   herdrEnvironment: Readonly<NodeJS.ProcessEnv>,
   tabId: string,
   terminal: string
 ): Promise<
   'shown' | 'ended' | { readonly ok: false; readonly failure: HerdrFailure }
 > {
-  const deadline = Date.now() + FRONTEND_TAB_TIMEOUT_MS;
+  const deadline = Date.now() + HORDE_TAB_TIMEOUT_MS;
   for (;;) {
     const listed = await runHerdr(
       ['ls'],
       herdrEnvironment,
       'createTab',
-      'herdr-frontend'
+      'horde'
     );
     if (!listed.ok) return listed;
-    const parsed = parseJson(listed.value, 'herdr-frontend CLI');
+    const parsed = parseJson(listed.value, cliName('horde'));
     if (!parsed.ok) return parsed;
     const shown = localSpaces(parsed.value).some((space) =>
       spaceTabs(space).some(
@@ -338,17 +334,17 @@ async function waitForFrontendTab(
       )
     );
     if (shown) return 'shown';
-    // herdr-frontend places only live terminals.
+    // Horde places only live terminals.
     if (await terminalEnded(herdrEnvironment, terminal)) return 'ended';
     if (Date.now() >= deadline) {
       return failed(
         'createTab',
-        `The herdr-frontend window did not show the new tab within ${FRONTEND_TAB_TIMEOUT_MS / 1000} seconds.`,
+        `The Horde window did not show the new tab within ${HORDE_TAB_TIMEOUT_MS / 1000} seconds.`,
         undefined,
         listed.value.stderr
       );
     }
-    await sleep(FRONTEND_TAB_POLL_MS);
+    await sleep(HORDE_TAB_POLL_MS);
   }
 }
 
@@ -370,8 +366,9 @@ async function terminalEnded(
   );
 }
 
-// The selection file lives in herdr-frontend's own configuration directory.
-// Missing, unreadable, or unknown contents select the Herdr app.
+// The selection file lives in Horde's own configuration directory. Its word
+// for Horde is still `herdr-frontend`, the app's old name. Missing,
+// unreadable, or unknown contents select the Herdr app.
 async function selectedApp(
   environment: Readonly<NodeJS.ProcessEnv>
 ): Promise<AppProgram> {
@@ -381,12 +378,10 @@ async function selectedApp(
   if (configHome === undefined) return 'herdr-app';
   try {
     const selection = await readFile(
-      join(configHome, 'herdr-frontend', 'frontend'),
+      join(configHome, 'horde', 'frontend'),
       'utf8'
     );
-    return selection.trim() === 'herdr-frontend'
-      ? 'herdr-frontend'
-      : 'herdr-app';
+    return selection.trim() === 'herdr-frontend' ? 'horde' : 'herdr-app';
   } catch {
     return 'herdr-app';
   }
@@ -428,7 +423,7 @@ function findTerminalSpace(
       return { ok: true, value: space.id };
     }
   }
-  const window = app === 'herdr-app' ? 'Herdr app' : 'herdr-frontend';
+  const window = app === 'herdr-app' ? 'Herdr app' : 'Horde';
   return failed(
     'createTab',
     `The ${window} window does not show this terminal. Run review in a ${window} tab on this computer.`,
@@ -472,8 +467,8 @@ function cliName(program: HerdrProgram): string {
       return 'Herdr CLI';
     case 'herdr-app':
       return 'Herdr app CLI';
-    case 'herdr-frontend':
-      return 'herdr-frontend CLI';
+    case 'horde':
+      return 'Horde CLI';
     case 'hc':
       return 'herdr-core CLI';
   }
@@ -525,10 +520,8 @@ async function runHerdr(
       operation,
       `${cli} failed while trying to ${operationDescription(operation)}.`,
       outcome.exitCode ?? -1,
-      // `herdr-app do` and `herdr-frontend do` report errors as JSON on stdout.
-      program === 'herdr-app' || program === 'herdr-frontend'
-        ? stderr || stdout
-        : stderr
+      // `herdr-app do` and `horde do` report errors as JSON on stdout.
+      program === 'herdr-app' || program === 'horde' ? stderr || stdout : stderr
     );
   }
   return { ok: true, value: { stdout, stderr } };

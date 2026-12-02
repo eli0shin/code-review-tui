@@ -478,16 +478,16 @@ await reply({ ok: true });
     );
     await chmod(executable, 0o755);
 
-    // herdr-frontend places a terminal labeled for a new tab on a later
-    // listing, the way it adopts terminals that herdr-core starts.
-    const frontend = join(directory, 'herdr-frontend');
+    // Horde places a terminal labeled for a new tab on a later listing, the
+    // way it adopts terminals that herdr-core starts.
+    const frontend = join(directory, 'horde');
     await writeFile(
       frontend,
       `#!/usr/bin/env bun
 const record = process.env.FAKE_HERDR_RECORD;
 const state = process.env.FAKE_FRONTEND_STATE;
 const args = process.argv.slice(2);
-await Bun.write(record, (await Bun.file(record).exists() ? await Bun.file(record).text() : '') + JSON.stringify(['herdr-frontend', ...args]) + '\\n');
+await Bun.write(record, (await Bun.file(record).exists() ? await Bun.file(record).text() : '') + JSON.stringify(['horde', ...args]) + '\\n');
 const reply = async (value, code = 0) => { await Bun.stdout.write(JSON.stringify(value, null, 2) + '\\n'); process.exit(code); };
 if (args[0] === 'ls') {
   const spaces = [
@@ -497,7 +497,7 @@ if (args[0] === 'ls') {
   if (await Bun.file(state).exists()) {
     const started = JSON.parse(await Bun.file(state).text());
     if (process.env.FAKE_FRONTEND_LS_FAIL) {
-      await Bun.stderr.write('herdr-frontend: no Herdr window at sock\\n');
+      await Bun.stderr.write('horde: no Herdr window at sock\\n');
       process.exit(2);
     }
     if (started.listings > 0 && !process.env.FAKE_FRONTEND_NEVER_SHOWS) {
@@ -508,7 +508,7 @@ if (args[0] === 'ls') {
   await reply({ spaces, recent: [] });
 }
 if (args[0] === 'do' && process.env.FAKE_FRONTEND_FAIL === args[1]) {
-  await reply({ error: 'herdr-frontend is not connected to herdr-core' }, 1);
+  await reply({ error: 'Horde is not connected to herdr-core' }, 1);
 }
 await reply({ ok: true });
 `
@@ -592,7 +592,22 @@ if (args[0] === 'get') {
     expect((await calls())[0]).toEqual(['ls']);
   });
 
-  test('opens the Review Command in a herdr-frontend tab started by herdr-core when the selection file names it', async () => {
+  test('ignores a frontend selection in the old herdr-frontend configuration directory', async () => {
+    await mkdir(join(directory, 'config', 'herdr-frontend'), {
+      recursive: true,
+    });
+    await writeFile(
+      join(directory, 'config', 'herdr-frontend', 'frontend'),
+      'herdr-frontend\n'
+    );
+    const herdr = createAppAdapter({});
+
+    expect(await herdr.openReviewCommand(pullRequest)).toEqual({ ok: true });
+
+    expect((await calls())[0]).toEqual(['ls']);
+  });
+
+  test('opens the Review Command in a Horde tab started by herdr-core when the selection file names it', async () => {
     await selectFrontend('  herdr-frontend\n');
     const herdr = createAppAdapter({
       KEEP: 'yes',
@@ -606,7 +621,7 @@ if (args[0] === 'get') {
     const tab = String(run[11]).replace('herdr.tab=', '');
     expect(tab).toMatch(/^tb[0-9a-f]{32}$/);
     expect(recorded).toEqual([
-      ['herdr-frontend', 'ls'],
+      ['horde', 'ls'],
       [
         'hc',
         'run',
@@ -634,23 +649,23 @@ if (args[0] === 'get') {
         `REVIEW_PR_UPDATED_AT=${pullRequest.updatedAt}`,
         '/bin/sh',
         '-c',
-        `/bin/sh -c 'pi --prompt "Review $REVIEW_PR_URL"'; herdr-frontend do agent.focus '{"terminal":"t7"}'`,
+        `/bin/sh -c 'pi --prompt "Review $REVIEW_PR_URL"'; horde do agent.focus '{"terminal":"t7"}'`,
       ],
       // The window places the terminal on a later listing.
-      ['herdr-frontend', 'ls'],
+      ['horde', 'ls'],
       ['hc', 'get', '--json', 't9'],
-      ['herdr-frontend', 'ls'],
+      ['horde', 'ls'],
       [
-        'herdr-frontend',
+        'horde',
         'do',
         'tab.rename',
         JSON.stringify({ id: tab, name: 'Review #42@widgets' }),
       ],
-      ['herdr-frontend', 'do', 'agent.focus', '{"terminal":"t9"}'],
+      ['horde', 'do', 'agent.focus', '{"terminal":"t9"}'],
     ]);
   });
 
-  test('runs Lumen in a herdr-frontend tab, saves its comments, and refocuses the Review Queue', async () => {
+  test('runs Lumen in a Horde tab, saves its comments, and refocuses the Review Queue', async () => {
     await selectFrontend('herdr-frontend');
     const destination = join(
       '/tmp/review/lumen',
@@ -674,22 +689,22 @@ if (args[0] === 'get') {
     expect(await readFile(destination, 'utf8')).toBe('frontend comments');
     // The tab's terminal ends with its program, so nothing kills it.
     expect((await calls()).slice(2, 3)).toEqual([
-      ['herdr-frontend', 'do', 'agent.focus', '{"terminal":"t7"}'],
+      ['horde', 'do', 'agent.focus', '{"terminal":"t7"}'],
     ]);
   });
 
   test('reads the frontend selection under HOME when XDG_CONFIG_HOME is empty', async () => {
     const home = join(directory, 'home');
-    await mkdir(join(home, '.config', 'herdr-frontend'), { recursive: true });
+    await mkdir(join(home, '.config', 'horde'), { recursive: true });
     await writeFile(
-      join(home, '.config', 'herdr-frontend', 'frontend'),
+      join(home, '.config', 'horde', 'frontend'),
       'herdr-frontend\n'
     );
     const herdr = createAppAdapter({}, { XDG_CONFIG_HOME: '', HOME: home });
 
     expect(await herdr.openReviewCommand(pullRequest)).toEqual({ ok: true });
 
-    expect((await calls())[0]).toEqual(['herdr-frontend', 'ls']);
+    expect((await calls())[0]).toEqual(['horde', 'ls']);
   });
 
   test('reads the frontend selection for each action', async () => {
@@ -701,10 +716,10 @@ if (args[0] === 'get') {
 
     const recorded = await calls();
     expect(recorded[0]).toEqual(['ls']);
-    expect(recorded[2]).toEqual(['herdr-frontend', 'ls']);
+    expect(recorded[2]).toEqual(['horde', 'ls']);
   });
 
-  test('refuses a terminal the herdr-frontend window shows only on another machine', async () => {
+  test('refuses a terminal the Horde window shows only on another machine', async () => {
     await selectFrontend('herdr-frontend\n');
     const herdr = createAppAdapter({}, {}, 'vps/t8');
 
@@ -713,14 +728,14 @@ if (args[0] === 'get') {
       failure: {
         operation: 'createTab',
         message:
-          'The herdr-frontend window does not show this terminal. Run review in a herdr-frontend tab on this computer.',
+          'The Horde window does not show this terminal. Run review in a Horde tab on this computer.',
         stderr: '',
       },
     });
-    expect(await calls()).toEqual([['herdr-frontend', 'ls']]);
+    expect(await calls()).toEqual([['horde', 'ls']]);
   });
 
-  test('falls back to Herdr when the herdr-frontend window does not show an inherited terminal', async () => {
+  test('falls back to Herdr when the Horde window does not show an inherited terminal', async () => {
     await selectFrontend('herdr-frontend\n');
     const herdr = createAppAdapter(
       {},
@@ -735,7 +750,7 @@ if (args[0] === 'get') {
     expect(await herdr.openReviewCommand(pullRequest)).toEqual({ ok: true });
 
     const [list, create] = await calls();
-    expect(list).toEqual(['herdr-frontend', 'ls']);
+    expect(list).toEqual(['horde', 'ls']);
     expect(create.slice(0, 4)).toEqual(['tab', 'create', '--workspace', 'w1']);
   });
 
@@ -754,7 +769,7 @@ if (args[0] === 'get') {
     });
   });
 
-  test('succeeds when the command ends before herdr-frontend shows its tab', async () => {
+  test('succeeds when the command ends before Horde shows its tab', async () => {
     await selectFrontend('herdr-frontend\n');
     const herdr = createAppAdapter(
       {},
@@ -764,7 +779,7 @@ if (args[0] === 'get') {
     expect(await herdr.openReviewCommand(pullRequest)).toEqual({ ok: true });
 
     expect((await calls()).slice(2)).toEqual([
-      ['herdr-frontend', 'ls'],
+      ['horde', 'ls'],
       ['hc', 'get', '--json', 't9'],
     ]);
   });
@@ -781,7 +796,7 @@ if (args[0] === 'get') {
     expect((await calls()).at(-1)).toEqual(['hc', 'get', '--json', 't9']);
   });
 
-  test('ends the started terminal when herdr-frontend stops answering before it shows the tab', async () => {
+  test('ends the started terminal when Horde stops answering before it shows the tab', async () => {
     await selectFrontend('herdr-frontend\n');
     const herdr = createAppAdapter({}, { FAKE_FRONTEND_LS_FAIL: '1' });
 
@@ -789,19 +804,18 @@ if (args[0] === 'get') {
       ok: false,
       failure: {
         operation: 'createTab',
-        message:
-          'herdr-frontend CLI failed while trying to create a Herdr tab.',
+        message: 'Horde CLI failed while trying to create a Herdr tab.',
         exitCode: 2,
-        stderr: 'herdr-frontend: no Herdr window at sock\n',
+        stderr: 'horde: no Herdr window at sock\n',
       },
     });
     expect((await calls()).slice(2)).toEqual([
-      ['herdr-frontend', 'ls'],
+      ['horde', 'ls'],
       ['hc', 'kill', 't9'],
     ]);
   });
 
-  test('returns the herdr-frontend error when the new tab cannot be focused', async () => {
+  test('returns the Horde error when the new tab cannot be focused', async () => {
     await selectFrontend('herdr-frontend\n');
     const herdr = createAppAdapter({}, { FAKE_FRONTEND_FAIL: 'agent.focus' });
 
@@ -809,10 +823,9 @@ if (args[0] === 'get') {
       ok: false,
       failure: {
         operation: 'focusTab',
-        message:
-          'herdr-frontend CLI failed while trying to focus the Herdr tab.',
+        message: 'Horde CLI failed while trying to focus the Herdr tab.',
         exitCode: 1,
-        stderr: `${JSON.stringify({ error: 'herdr-frontend is not connected to herdr-core' }, null, 2)}\n`,
+        stderr: `${JSON.stringify({ error: 'Horde is not connected to herdr-core' }, null, 2)}\n`,
       },
     });
   });
@@ -975,9 +988,6 @@ function createAppAdapter(
 }
 
 async function selectFrontend(contents: string): Promise<void> {
-  await mkdir(join(directory, 'config', 'herdr-frontend'), { recursive: true });
-  await writeFile(
-    join(directory, 'config', 'herdr-frontend', 'frontend'),
-    contents
-  );
+  await mkdir(join(directory, 'config', 'horde'), { recursive: true });
+  await writeFile(join(directory, 'config', 'horde', 'frontend'), contents);
 }
