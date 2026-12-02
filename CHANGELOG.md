@@ -1,5 +1,11 @@
 # code-review-tui
 
+## 0.17.0
+
+### Minor Changes
+
+- [#103](https://github.com/eli0shin/code-review-tui/pull/103) [`1884064`](https://github.com/eli0shin/code-review-tui/commit/1884064d563d4cecfe39926d32ac79a5dbf99a2d) Thanks [@eli0shin](https://github.com/eli0shin)! - Drive herdr-frontend by its new name, Horde. `review` now runs `horde` instead of `herdr-frontend` and reads the frontend selection from `${XDG_CONFIG_HOME:-$HOME/.config}/horde/frontend`. The old `${XDG_CONFIG_HOME:-$HOME/.config}/herdr-frontend/frontend` file is no longer read; run `horde migrate` or move the file to keep driving Horde. Its contents are unchanged: `herdr-frontend` still selects Horde.
+
 ## 0.16.0
 
 ### Minor Changes
