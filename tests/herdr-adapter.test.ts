@@ -32,49 +32,166 @@ const pullRequest = {
 const testOwner = `review-test-${process.pid}`;
 let directory: string;
 
+type Layout = {
+  readonly [field: string]: unknown;
+  readonly spaces: {
+    readonly [field: string]: unknown;
+    readonly name: string;
+    readonly tabs: {
+      readonly id: string;
+      readonly name: string;
+      readonly root: unknown;
+    }[];
+  }[];
+};
+
+// herdr-core's layout document as Horde last wrote it. Fields this code does
+// not know must survive its writes.
+function initialLayout(): Layout {
+  return {
+    future: { kept: true },
+    spaces: [
+      {
+        id: 'sp1',
+        name: 'repo',
+        folder: '/repo',
+        future: 'space field',
+        tabs: [
+          {
+            id: 'tb1',
+            name: '',
+            root: {
+              id: 'tb1',
+              type: 'row',
+              children: [
+                {
+                  id: 'p1',
+                  type: 'block',
+                  content: { terminal: 't7' },
+                  size: { weight: 1 },
+                },
+              ],
+            },
+          },
+        ],
+      },
+    ],
+  };
+}
+
+// `hc connect` answers plain JSON-RPC, one request per line, from a state
+// file holding the layout document; `hc run` starts terminal t9.
+const fakeCore = `#!/usr/bin/env bun
+const statePath = process.env.FAKE_CORE_STATE;
+const record = process.env.FAKE_HERDR_RECORD;
+const env = process.env;
+const load = async () => JSON.parse(await Bun.file(statePath).text());
+const save = (state) => Bun.write(statePath, JSON.stringify(state));
+const note = async (entry) => Bun.write(record, (await Bun.file(record).exists() ? await Bun.file(record).text() : '') + JSON.stringify(entry) + '\\n');
+const args = process.argv.slice(2);
+if (args[0] === 'connect') {
+  if (env.FAKE_CONNECT_FAIL) {
+    await Bun.stderr.write(JSON.stringify({ error: { kind: 'unreachable', message: 'no herdr-core at /tmp/hc.sock', hint: 'start it' } }) + '\\n');
+    process.exit(2);
+  }
+  const reply = (id, body) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, ...body }) + '\\n');
+  const error = (id, kind, message) => reply(id, { error: { code: -32000, message, data: { kind } } });
+  // An event nobody asked for comes first.
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: {} }) + '\\n');
+  for await (const line of console) {
+    const { id, method, params } = JSON.parse(line);
+    await note(['rpc', method, params]);
+    const state = await load();
+    if (method === 'doc.get') {
+      if (env.FAKE_CORE_GET_FAIL) { error(id, 'unavailable', 'herdr-core is shutting down'); continue; }
+      reply(id, { result: { value: state.doc, version: state.version } });
+    } else if (method === 'doc.set') {
+      if (env.FAKE_CORE_SET_FAIL) { error(id, 'io', 'disk full'); continue; }
+      if (state.conflicts > 0) {
+        // Another screen wrote first: it renamed the space.
+        state.conflicts -= 1;
+        state.doc.spaces[0].name = 'renamed elsewhere';
+        state.version += 1;
+        await save(state);
+      }
+      if (params.version !== state.version) { error(id, 'conflict', 'document "herdr-app" is at version ' + state.version + ', not ' + params.version); continue; }
+      state.doc = params.value;
+      state.version += 1;
+      await save(state);
+      reply(id, { result: { version: state.version } });
+    } else if (method === 'terminal.get') {
+      if (state.terminal === 'removed') { error(id, 'not_found', 'no terminal'); continue; }
+      reply(id, { result: { address: params.terminal, state: state.terminal } });
+    } else if (method === 'terminal.kill') {
+      state.terminal = 'finished';
+      await save(state);
+      reply(id, { result: {} });
+    } else {
+      error(id, 'unknown_method', method);
+    }
+  }
+  process.exit(0);
+}
+await note(['hc', ...args]);
+if (args[0] === 'run') {
+  if (env.FAKE_HC_RUN_FAIL) {
+    await Bun.stderr.write('herdr-core is not running\\n');
+    process.exit(3);
+  }
+  const state = await load();
+  if (env.FAKE_WINDOW_ADOPTS) {
+    // The window placed the labeled terminal before review did.
+    const tab = args.find((value, index) => args[index - 1] === '--label' && value.startsWith('herdr.tab='))?.slice('herdr.tab='.length);
+    state.doc.spaces[0].tabs.push({ id: tab, name: '', root: { id: tab, type: 'row', children: [{ id: 'padopted', type: 'block', content: { terminal: 't9' } }] } });
+    state.version += 1;
+    await save(state);
+  }
+  if (env.FAKE_HC_EXECUTE) {
+    // herdr-core starts the terminal with its own identity.
+    const argv = args.slice(args.indexOf('--') + 1);
+    const result = Bun.spawnSync(argv, { cwd: args[args.indexOf('--cwd') + 1], env: { ...env, HC_TERMINAL_ID: 't9' } });
+    await Bun.stderr.write(result.stderr);
+  }
+  await Bun.stdout.write(JSON.stringify({ address: 't9', labels: {} }) + '\\n');
+}
+`;
+
+// Horde mirrors the layout document; \`horde do\` answers like the real CLI.
+const fakeHorde = `#!/usr/bin/env bun
+const env = process.env;
+const record = env.FAKE_HERDR_RECORD;
+const args = process.argv.slice(2);
+await Bun.write(record, (await Bun.file(record).exists() ? await Bun.file(record).text() : '') + JSON.stringify(['horde', ...args]) + '\\n');
+if (env.FAKE_HORDE_DOWN) {
+  await Bun.stderr.write('horde: no Herdr window at /tmp/horde.sock: No such file or directory\\n');
+  process.exit(2);
+}
+const reply = async (value, code = 0) => { await Bun.stdout.write(JSON.stringify(value, null, 2) + '\\n'); process.exit(code); };
+if (args[0] === 'ls') {
+  const { doc } = JSON.parse(await Bun.file(env.FAKE_CORE_STATE).text());
+  const terminals = (node) => node.type === 'block' ? [{ terminal: node.content.terminal }] : (node.children ?? []).flatMap(terminals);
+  const spaces = env.FAKE_HORDE_NEVER_SHOWS ? [] : doc.spaces.map((space) => ({ id: space.id, name: space.name, machine: null, tabs: space.tabs.map((tab) => ({ id: tab.id, terminals: terminals(tab.root) })) }));
+  await reply({ spaces, recent: [] });
+}
+if (args[0] === 'do' && env.FAKE_HORDE_FAIL === args[1]) {
+  await reply({ error: 'no running terminal "t9"' }, 1);
+}
+await reply({ ok: true });
+`;
+
 beforeEach(async () => {
   directory = await mkdtemp(join(tmpdir(), 'review-herdr-'));
   await mkdir(join(directory, '.git'));
-  const executable = join(directory, 'herdr');
-  await writeFile(
-    executable,
-    `#!/usr/bin/env bun
-const record = process.env.FAKE_HERDR_RECORD;
-await Bun.write(record, (await Bun.file(record).exists() ? await Bun.file(record).text() : '') + JSON.stringify(process.argv.slice(2)) + '\\n');
-if (process.env.FAKE_HERDR_FAIL_ONCE) {
-  const marker = process.env.FAKE_HERDR_FAIL_ONCE;
-  if (!(await Bun.file(marker).exists())) {
-    await Bun.write(marker, 'failed');
-    await Bun.stderr.write('server unavailable\\n');
-    process.exit(23);
-  }
-}
-if (process.argv[2] === 'tab' && process.argv[3] === 'create') {
-  if (process.env.FAKE_HERDR_MALFORMED) await Bun.stdout.write('{bad-json');
-  else await Bun.stdout.write(JSON.stringify({ result: { tab: { tab_id: process.env.FAKE_HERDR_CREATED_TAB_ID ?? 'w1:t9', ignored: true }, root_pane: { pane_id: 'w1:p9', ignored: true } }, ignored: true }));
-}
-if (process.env.FAKE_HERDR_FAIL_CLEANUP_FOCUS && process.argv[2] === 'tab' && process.argv[3] === 'focus' && process.argv[4] === process.env.HERDR_TAB_ID) {
-  process.exit(24);
-}
-if (process.env.FAKE_HERDR_EXECUTE_PANE && process.argv[2] === 'pane' && process.argv[3] === 'run') {
-  const shell = process.env.FAKE_HERDR_PANE_SHELL ?? '/bin/sh';
-  const shellArguments = process.env.FAKE_HERDR_PANE_SHELL_ARGUMENT ? [process.env.FAKE_HERDR_PANE_SHELL_ARGUMENT] : [];
-  const result = Bun.spawnSync([shell, ...shellArguments, '-c', process.argv[5]], { env: process.env });
-  await Bun.stderr.write(result.stderr);
-  process.exit(result.exitCode);
-}
-`
-  );
-  await chmod(executable, 0o755);
-  const lumen = join(directory, 'lumen');
-  await writeFile(
-    lumen,
+  await writeExecutable('hc', fakeCore);
+  await writeExecutable('horde', fakeHorde);
+  await writeExecutable(
+    'lumen',
     `#!/usr/bin/env bun
 await Bun.stdout.write(process.env.FAKE_LUMEN_STDOUT ?? '');
 process.exit(Number(process.env.FAKE_LUMEN_EXIT_CODE ?? '0'));
 `
   );
-  await chmod(lumen, 0o755);
+  await writeState({});
 });
 
 afterEach(async () => {
@@ -86,58 +203,132 @@ afterEach(async () => {
   await rm(join(process.cwd(), `HACKED-${process.pid}`), { force: true });
 });
 
-describe('Herdr CLI adapter contract', () => {
-  test('opens Lumen by default with exact Herdr CLI calls and inherited child environment', async () => {
-    const herdr = createAdapter({ KEEP: 'yes' });
+describe('herdr-core and Horde adapter contract', () => {
+  test('opens the Review Command in a new tab of the Review Queue space with the pull request environment', async () => {
+    const herdr = createAdapter({
+      KEEP: 'yes',
+      REVIEW_PR_TITLE: 'old',
+      HC_TERMINAL_ID: 't7',
+      HC_SCOPE: 'review-scope',
+    });
 
-    expect(await herdr.openDiff(pullRequest)).toEqual({ ok: true });
+    expect(await herdr.openReviewCommand(pullRequest)).toEqual({ ok: true });
 
+    const tab = await newTabId();
     expect(await calls()).toEqual([
+      ['rpc', 'doc.get', { name: 'herdr-app' }],
       [
-        'tab',
-        'create',
-        '--workspace',
-        'w1',
+        'hc',
+        'run',
+        '--bg',
+        '--keep',
+        '--no-parent',
+        '--json',
         '--cwd',
         directory,
         '--label',
-        'Lumen #42@widgets',
-        '--no-focus',
-        '--env',
+        'herdr.space=sp1',
+        '--label',
+        `herdr.tab=${tab}`,
+        '--',
+        '/usr/bin/env',
         'KEEP=yes',
+        `REVIEW_PR_TITLE=${pullRequest.title}`,
+        `REVIEW_PR_URL=${pullRequest.url}`,
+        `REVIEW_PR_REPOSITORY=${pullRequest.repository}`,
+        'REVIEW_PR_NUMBER=42',
+        `REVIEW_PR_AUTHOR=${pullRequest.author}`,
+        'REVIEW_PR_IS_DRAFT=false',
+        `REVIEW_PR_STATE=${pullRequest.state}`,
+        `REVIEW_PR_CREATED_AT=${pullRequest.createdAt}`,
+        `REVIEW_PR_UPDATED_AT=${pullRequest.updatedAt}`,
+        '/bin/sh',
+        '-c',
+        `/bin/sh -c 'pi --prompt "Review $REVIEW_PR_URL"'; horde do agent.focus '{"terminal":"t7"}'`,
       ],
-      [
-        'pane',
-        'run',
-        'w1:p9',
-        `/bin/sh -c 'if comments=$(mktemp); then if lumen diff '"'"'https://github.example/acme/widgets/pull/42'"'"' >"$comments" && [ -s "$comments" ]; then mkdir -p '"'"'/tmp/review/lumen/acme/widgets'"'"' && mv "$comments" '"'"'/tmp/review/lumen/acme/widgets/42.txt'"'"' || rm -f "$comments"; else rm -f "$comments"; fi; fi; herdr tab focus '"'"'w1:t1'"'"'; herdr tab close '"'"'w1:t9'"'"''`,
-      ],
-      ['tab', 'focus', 'w1:t9'],
+      ['rpc', 'doc.get', { name: 'herdr-app' }],
+      ['rpc', 'doc.set', expect.objectContaining({ version: 5 })],
+      ['horde', 'ls'],
+      ['horde', 'do', 'agent.focus', '{"terminal":"t9"}'],
     ]);
+    const layout = initialLayout();
+    const added = (await state()).doc.spaces[0]?.tabs.at(1);
+    const pane = JSON.stringify(added?.root).match(/"id":"(p[0-9a-f]{32})"/);
+    expect(pane).not.toBeNull();
+    layout.spaces[0]?.tabs.push({
+      id: tab,
+      name: 'Review #42@widgets',
+      root: {
+        id: tab,
+        type: 'row',
+        children: [
+          { id: pane?.[1], type: 'block', content: { terminal: 't9' } },
+        ],
+      },
+    });
+    expect(await state()).toEqual({
+      doc: layout,
+      version: 6,
+      conflicts: 0,
+      terminal: 'live',
+    });
   });
 
-  test('runs the complete Lumen script through POSIX sh from real fish', async () => {
-    const fish = Bun.which('fish');
-    if (fish === null) return;
-    const destination = join('/tmp/review/lumen', testOwner, 'fish', '76.txt');
+  test('opens the configured Diff Command instead of Lumen with the pull request environment', async () => {
+    await rm(join(directory, '.git'), { recursive: true });
+    const herdr = createAdapter(
+      { REVIEW_PR_URL: 'old' },
+      {},
+      `fish -c 'pr "$REVIEW_PR_URL"'`
+    );
+
+    expect(await herdr.openDiff(pullRequest)).toEqual({ ok: true });
+
+    const run = (await calls())[1] ?? [];
+    expect(run.slice(run.indexOf('--') + 1)).toEqual([
+      '/usr/bin/env',
+      `REVIEW_PR_URL=${pullRequest.url}`,
+      `REVIEW_PR_REPOSITORY=${pullRequest.repository}`,
+      'REVIEW_PR_NUMBER=42',
+      `REVIEW_PR_TITLE=${pullRequest.title}`,
+      `REVIEW_PR_AUTHOR=${pullRequest.author}`,
+      'REVIEW_PR_IS_DRAFT=false',
+      `REVIEW_PR_STATE=${pullRequest.state}`,
+      `REVIEW_PR_CREATED_AT=${pullRequest.createdAt}`,
+      `REVIEW_PR_UPDATED_AT=${pullRequest.updatedAt}`,
+      '/bin/sh',
+      '-c',
+      `/bin/sh -c 'fish -c '"'"'pr "$REVIEW_PR_URL"'"'"''; horde do agent.focus '{"terminal":"t7"}'`,
+    ]);
+    expect(await tabNames()).toEqual(['', 'Diff #42@widgets']);
+  });
+
+  test('runs Lumen, saves its comments, and refocuses the Review Queue', async () => {
+    const destination = join('/tmp/review/lumen', testOwner, 'lumen', '78.txt');
     const herdr = createAdapter(
       {},
-      {
-        FAKE_HERDR_EXECUTE_PANE: '1',
-        FAKE_HERDR_PANE_SHELL: fish,
-        FAKE_HERDR_PANE_SHELL_ARGUMENT: '--no-config',
-        FAKE_LUMEN_STDOUT: 'captured through fish',
-      }
+      { FAKE_HC_EXECUTE: '1', FAKE_LUMEN_STDOUT: 'lumen comments' }
     );
 
     expect(
       await herdr.openDiff({
         ...pullRequest,
-        repository: `${testOwner}/fish`,
-        number: 76,
+        repository: `${testOwner}/lumen`,
+        number: 78,
       })
     ).toEqual({ ok: true });
-    expect(await readFile(destination, 'utf8')).toBe('captured through fish');
+
+    expect(await readFile(destination, 'utf8')).toBe('lumen comments');
+    expect(await tabNames()).toEqual(['', 'Lumen #78@lumen']);
+    // The tab's terminal ends with its program, so nothing kills it.
+    const recorded = await calls();
+    expect(recorded[1]?.slice(0, 2)).toEqual(['hc', 'run']);
+    expect(recorded[2]).toEqual([
+      'horde',
+      'do',
+      'agent.focus',
+      '{"terminal":"t7"}',
+    ]);
   });
 
   test('replaces the saved comments with exact nonempty Lumen stdout', async () => {
@@ -158,7 +349,7 @@ describe('Herdr CLI adapter contract', () => {
     const first = createAdapter(
       {},
       {
-        FAKE_HERDR_EXECUTE_PANE: '1',
+        FAKE_HC_EXECUTE: '1',
         FAKE_LUMEN_STDOUT: 'first comment\n---\nsecond comment',
       }
     );
@@ -167,10 +358,12 @@ describe('Herdr CLI adapter contract', () => {
       'first comment\n---\nsecond comment'
     );
 
+    // The fake starts every terminal as t9, which the first tab still shows.
+    await writeState({});
     const second = createAdapter(
       {},
       {
-        FAKE_HERDR_EXECUTE_PANE: '1',
+        FAKE_HC_EXECUTE: '1',
         FAKE_LUMEN_STDOUT: 'replacement without a trailing newline',
       }
     );
@@ -186,7 +379,7 @@ describe('Herdr CLI adapter contract', () => {
     await writeFile(destination, 'keep these comments');
     const herdr = createAdapter(
       {},
-      { FAKE_HERDR_EXECUTE_PANE: '1', FAKE_LUMEN_STDOUT: '' }
+      { FAKE_HC_EXECUTE: '1', FAKE_LUMEN_STDOUT: '' }
     );
 
     expect(
@@ -211,7 +404,7 @@ describe('Herdr CLI adapter contract', () => {
     const herdr = createAdapter(
       {},
       {
-        FAKE_HERDR_EXECUTE_PANE: '1',
+        FAKE_HC_EXECUTE: '1',
         FAKE_LUMEN_STDOUT: 'incomplete comments',
         FAKE_LUMEN_EXIT_CODE: '7',
       }
@@ -236,202 +429,267 @@ describe('Herdr CLI adapter contract', () => {
     };
     const herdr = createAdapter(
       {},
-      { FAKE_HERDR_EXECUTE_PANE: '1', FAKE_LUMEN_STDOUT: 'safe' }
+      { FAKE_HC_EXECUTE: '1', FAKE_LUMEN_STDOUT: 'safe' }
     );
 
     expect(await herdr.openDiff(testedPullRequest)).toEqual({ ok: true });
     expect(await Bun.file(hacked).exists()).toBe(false);
   });
 
-  test('opens the Review Command with exact pull request environment and shell command', async () => {
-    const herdr = createAdapter({ KEEP: 'yes', REVIEW_PR_TITLE: 'old' });
-
-    expect(await herdr.openReviewCommand(pullRequest)).toEqual({ ok: true });
-
-    expect(await calls()).toEqual([
-      [
-        'tab',
-        'create',
-        '--workspace',
-        'w1',
-        '--cwd',
-        directory,
-        '--label',
-        'Review #42@widgets',
-        '--no-focus',
-        '--env',
-        'KEEP=yes',
-        '--env',
-        `REVIEW_PR_TITLE=${pullRequest.title}`,
-        '--env',
-        `REVIEW_PR_URL=${pullRequest.url}`,
-        '--env',
-        `REVIEW_PR_REPOSITORY=${pullRequest.repository}`,
-        '--env',
-        'REVIEW_PR_NUMBER=42',
-        '--env',
-        `REVIEW_PR_AUTHOR=${pullRequest.author}`,
-        '--env',
-        'REVIEW_PR_IS_DRAFT=false',
-        '--env',
-        `REVIEW_PR_STATE=${pullRequest.state}`,
-        '--env',
-        `REVIEW_PR_CREATED_AT=${pullRequest.createdAt}`,
-        '--env',
-        `REVIEW_PR_UPDATED_AT=${pullRequest.updatedAt}`,
-      ],
-      [
-        'pane',
-        'run',
-        'w1:p9',
-        `/bin/sh -c 'pi --prompt "Review $REVIEW_PR_URL"'; herdr tab focus 'w1:t1'; herdr tab close 'w1:t9'`,
-      ],
-      ['tab', 'focus', 'w1:t9'],
-    ]);
-  });
-
-  test('opens the configured Diff Command instead of Lumen with the pull request environment', async () => {
+  test('requires a Git or Jujutsu repository for Lumen before starting anything', async () => {
     await rm(join(directory, '.git'), { recursive: true });
-    const herdr = createAdapter(
-      { KEEP: 'yes', REVIEW_PR_URL: 'old' },
-      {},
-      'w1:t1',
-      undefined,
-      `fish -c 'pr "$REVIEW_PR_URL"'`
-    );
+    const herdr = createAdapter({});
 
-    expect(await herdr.openDiff(pullRequest)).toEqual({ ok: true });
-
-    expect(await calls()).toEqual([
-      [
-        'tab',
-        'create',
-        '--workspace',
-        'w1',
-        '--cwd',
-        directory,
-        '--label',
-        'Diff #42@widgets',
-        '--no-focus',
-        '--env',
-        'KEEP=yes',
-        '--env',
-        `REVIEW_PR_URL=${pullRequest.url}`,
-        '--env',
-        `REVIEW_PR_REPOSITORY=${pullRequest.repository}`,
-        '--env',
-        'REVIEW_PR_NUMBER=42',
-        '--env',
-        `REVIEW_PR_TITLE=${pullRequest.title}`,
-        '--env',
-        `REVIEW_PR_AUTHOR=${pullRequest.author}`,
-        '--env',
-        'REVIEW_PR_IS_DRAFT=false',
-        '--env',
-        `REVIEW_PR_STATE=${pullRequest.state}`,
-        '--env',
-        `REVIEW_PR_CREATED_AT=${pullRequest.createdAt}`,
-        '--env',
-        `REVIEW_PR_UPDATED_AT=${pullRequest.updatedAt}`,
-      ],
-      [
-        'pane',
-        'run',
-        'w1:p9',
-        `/bin/sh -c 'fish -c '"'"'pr "$REVIEW_PR_URL"'"'"''; herdr tab focus 'w1:t1'; herdr tab close 'w1:t9'`,
-      ],
-      ['tab', 'focus', 'w1:t9'],
-    ]);
+    expect(await herdr.openDiff(pullRequest)).toEqual({
+      ok: false,
+      failure: {
+        operation: 'createTab',
+        message:
+          'lumen diff requires review to start inside a Git or Jujutsu repository.',
+      },
+    });
+    expect(await Bun.file(join(directory, 'calls.jsonl')).exists()).toBe(false);
   });
 
-  test('returns malformed tab JSON as an immediate failure', async () => {
-    const herdr = createAdapter({}, { FAKE_HERDR_MALFORMED: '1' });
-
-    const result = await herdr.openReviewCommand(pullRequest);
-
-    expect(result.ok).toBe(false);
-    if (result.ok) throw new Error('expected malformed JSON to fail');
-    expect(result.failure.operation).toBe('createTab');
-    expect(result.failure.message).toContain('malformed JSON');
-    expect(await calls()).toHaveLength(1);
-  });
-
-  test('returns an immediate CLI failure and permits a later call', async () => {
-    const marker = join(directory, 'failed-once');
-    const herdr = createAdapter({}, { FAKE_HERDR_FAIL_ONCE: marker });
+  test('refuses a terminal the layout does not show', async () => {
+    const herdr = createAdapter({}, { HC_TERMINAL_ID: 't8' });
 
     expect(await herdr.openReviewCommand(pullRequest)).toEqual({
       ok: false,
       failure: {
         operation: 'createTab',
-        message: 'Herdr CLI failed while trying to create a Herdr tab.',
-        exitCode: 23,
-        stderr: 'server unavailable\n',
+        message:
+          'Horde does not show this terminal. Run review in a Horde tab on this computer.',
       },
     });
-    expect(await herdr.openReviewCommand(pullRequest)).toEqual({ ok: true });
-    expect(await calls()).toHaveLength(4);
+    expect(await calls()).toEqual([['rpc', 'doc.get', { name: 'herdr-app' }]]);
   });
 
-  test('quotes both cleanup tab IDs after the launched command', async () => {
-    const herdr = createAdapter(
-      {},
-      { FAKE_HERDR_CREATED_TAB_ID: "created'tab" },
-      "queue'tab"
-    );
+  test('returns the herdr-core error when the layout cannot be read', async () => {
+    const herdr = createAdapter({}, { FAKE_CORE_GET_FAIL: '1' });
 
-    expect(await herdr.openReviewCommand(pullRequest)).toEqual({ ok: true });
-
-    expect((await calls())[1]).toEqual([
-      'pane',
-      'run',
-      'w1:p9',
-      `/bin/sh -c 'pi --prompt "Review $REVIEW_PR_URL"'; herdr tab focus 'queue'"'"'tab'; herdr tab close 'created'"'"'tab'`,
-    ]);
-  });
-
-  test('attempts tab close when best-effort Review Queue focus fails', async () => {
-    const herdr = createAdapter(
-      {},
-      {
-        FAKE_HERDR_EXECUTE_PANE: '1',
-        FAKE_HERDR_FAIL_CLEANUP_FOCUS: '1',
+    expect(await herdr.openReviewCommand(pullRequest)).toEqual({
+      ok: false,
+      failure: {
+        operation: 'createTab',
+        message: 'herdr-core failed while trying to create a tab.',
+        stderr: 'doc.get: herdr-core is shutting down (unavailable)',
       },
-      'w1:t1',
-      'true'
-    );
+    });
+  });
+
+  test('returns why hc connect could not reach herdr-core', async () => {
+    const herdr = createAdapter({}, { FAKE_CONNECT_FAIL: '1' });
+
+    expect(await herdr.openReviewCommand(pullRequest)).toEqual({
+      ok: false,
+      failure: {
+        operation: 'createTab',
+        message: 'herdr-core failed while trying to create a tab.',
+        stderr:
+          'doc.get: hc connect ended: no herdr-core at /tmp/hc.sock (unreachable)',
+      },
+    });
+  });
+
+  test('returns the herdr-core error when the terminal cannot start, and allows a later call', async () => {
+    const herdr = createAdapter({}, { FAKE_HC_RUN_FAIL: '1' });
+
+    expect(await herdr.openReviewCommand(pullRequest)).toEqual({
+      ok: false,
+      failure: {
+        operation: 'createTab',
+        message: 'herdr-core CLI failed while trying to create a tab.',
+        exitCode: 3,
+        stderr: 'herdr-core is not running\n',
+      },
+    });
+    expect((await state()).doc).toEqual(initialLayout());
+
+    const later = createAdapter({});
+    expect(await later.openReviewCommand(pullRequest)).toEqual({ ok: true });
+  });
+
+  test('replays the placement on the newer layout after a conflict', async () => {
+    await writeState({ conflicts: 1 });
+    const herdr = createAdapter({});
 
     expect(await herdr.openReviewCommand(pullRequest)).toEqual({ ok: true });
 
-    expect((await calls()).slice(2)).toEqual([
-      ['tab', 'focus', 'w1:t1'],
-      ['tab', 'close', 'w1:t9'],
-      ['tab', 'focus', 'w1:t9'],
+    const { doc, version } = await state();
+    expect(version).toBe(7);
+    expect(doc.spaces[0]?.name).toBe('renamed elsewhere');
+    expect(await tabNames()).toEqual(['', 'Review #42@widgets']);
+    expect(
+      (await calls()).filter((call) => call[1] === 'doc.set')
+    ).toHaveLength(2);
+  });
+
+  test('names the tab the window adopted first instead of placing the terminal twice', async () => {
+    const herdr = createAdapter({}, { FAKE_WINDOW_ADOPTS: '1' });
+
+    expect(await herdr.openReviewCommand(pullRequest)).toEqual({ ok: true });
+
+    const tabs = (await state()).doc.spaces[0]?.tabs ?? [];
+    expect(tabs).toHaveLength(2);
+    expect(tabs[1]).toEqual({
+      id: await newTabId(),
+      name: 'Review #42@widgets',
+      root: {
+        id: await newTabId(),
+        type: 'row',
+        children: [
+          { id: 'padopted', type: 'block', content: { terminal: 't9' } },
+        ],
+      },
+    });
+  });
+
+  test('ends the started terminal when it cannot be placed in the layout', async () => {
+    const herdr = createAdapter({}, { FAKE_CORE_SET_FAIL: '1' });
+
+    expect(await herdr.openReviewCommand(pullRequest)).toEqual({
+      ok: false,
+      failure: {
+        operation: 'placeTab',
+        message:
+          'herdr-core failed while trying to place the tab in the layout.',
+        stderr: 'doc.set: disk full (io)',
+      },
+    });
+    expect((await calls()).at(-1)).toEqual([
+      'rpc',
+      'terminal.kill',
+      { terminal: 't9' },
     ]);
+    expect((await state()).doc).toEqual(initialLayout());
+  });
+
+  test('opens the tab with a notice when Horde is not running', async () => {
+    const herdr = createAdapter({}, { FAKE_HORDE_DOWN: '1' });
+
+    expect(await herdr.openReviewCommand(pullRequest)).toEqual({
+      ok: true,
+      notice:
+        'Opened Review #42@widgets, but Horde could not focus it: horde: no Herdr window at /tmp/horde.sock: No such file or directory',
+    });
+    // The tab is in the layout for when the window opens.
+    expect(await tabNames()).toEqual(['', 'Review #42@widgets']);
+  });
+
+  test('opens the tab with a notice when Horde cannot focus it', async () => {
+    const herdr = createAdapter({}, { FAKE_HORDE_FAIL: 'agent.focus' });
+
+    expect(await herdr.openReviewCommand(pullRequest)).toEqual({
+      ok: true,
+      notice:
+        'Opened Review #42@widgets, but Horde could not focus it: no running terminal "t9"',
+    });
+  });
+
+  test('succeeds without focus when the command ends before Horde shows its tab', async () => {
+    await writeState({ terminal: 'finished' });
+    const herdr = createAdapter({}, { FAKE_HORDE_NEVER_SHOWS: '1' });
+
+    expect(await herdr.openReviewCommand(pullRequest)).toEqual({ ok: true });
+
+    expect((await calls()).slice(-2)).toEqual([
+      ['horde', 'ls'],
+      ['rpc', 'terminal.get', { terminal: 't9' }],
+    ]);
+  });
+
+  test('succeeds without a notice when the command is gone before focus', async () => {
+    await writeState({ terminal: 'removed' });
+    const herdr = createAdapter({}, { FAKE_HORDE_FAIL: 'agent.focus' });
+
+    expect(await herdr.openReviewCommand(pullRequest)).toEqual({ ok: true });
+  });
+
+  test('requires a herdr-core terminal', () => {
+    expect(() =>
+      createHerdrCliAdapter({
+        reviewCommand: 'true',
+        workingDirectory: directory,
+        environment: {},
+        herdrEnvironment: { PATH: process.env.PATH },
+      })
+    ).toThrow('Run review inside a Horde tab.');
   });
 });
 
 function createAdapter(
   environment: NodeJS.ProcessEnv,
   extraHerdrEnvironment: NodeJS.ProcessEnv = {},
-  reviewQueueTabId = 'w1:t1',
-  reviewCommand = 'pi --prompt "Review $REVIEW_PR_URL"',
   diffCommand?: string
 ) {
   return createHerdrCliAdapter({
-    reviewCommand,
+    reviewCommand: 'pi --prompt "Review $REVIEW_PR_URL"',
     diffCommand,
     workingDirectory: directory,
     environment,
     herdrEnvironment: {
       PATH: `${directory}:${process.env.PATH ?? ''}`,
-      HERDR_ENV: '1',
-      HERDR_WORKSPACE_ID: 'w1',
-      HERDR_TAB_ID: reviewQueueTabId,
+      HC_TERMINAL_ID: 't7',
       FAKE_HERDR_RECORD: join(directory, 'calls.jsonl'),
+      FAKE_CORE_STATE: join(directory, 'core.json'),
       ...extraHerdrEnvironment,
     },
   });
+}
+
+type CoreState = {
+  readonly doc: Layout;
+  readonly version: number;
+  readonly conflicts: number;
+  readonly terminal: 'live' | 'finished' | 'removed';
+};
+
+async function writeState(overrides: Partial<CoreState>): Promise<void> {
+  await writeFile(
+    join(directory, 'core.json'),
+    JSON.stringify({
+      doc: initialLayout(),
+      version: 5,
+      conflicts: 0,
+      terminal: 'live',
+      ...overrides,
+    })
+  );
+}
+
+async function state(): Promise<CoreState> {
+  const value: unknown = JSON.parse(
+    await readFile(join(directory, 'core.json'), 'utf8')
+  );
+  if (!isCoreState(value)) throw new Error('fake core state is malformed');
+  return value;
+}
+
+function isCoreState(value: unknown): value is CoreState {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    'doc' in value &&
+    typeof value.doc === 'object' &&
+    value.doc !== null &&
+    'spaces' in value.doc &&
+    Array.isArray(value.doc.spaces)
+  );
+}
+
+async function tabNames(): Promise<string[]> {
+  return ((await state()).doc.spaces[0]?.tabs ?? []).map((tab) => tab.name);
+}
+
+async function newTabId(): Promise<string> {
+  const run = (await calls()).find((call) => call[1] === 'run') ?? [];
+  const tab = String(
+    run.find((value) => String(value).startsWith('herdr.tab='))
+  );
+  const id = tab.replace('herdr.tab=', '');
+  expect(id).toMatch(/^tb[0-9a-f]{32}$/);
+  return id;
 }
 
 async function calls(): Promise<unknown[][]> {
@@ -443,551 +701,12 @@ async function calls(): Promise<unknown[][]> {
 
 function parseCall(line: string): unknown[] {
   const value: unknown = JSON.parse(line);
-  if (!Array.isArray(value)) throw new Error('fake Herdr call is not an array');
+  if (!Array.isArray(value)) throw new Error('fake call is not an array');
   return value;
 }
 
-describe('Herdr app adapter contract', () => {
-  beforeEach(async () => {
-    const executable = join(directory, 'herdr-app');
-    await writeFile(
-      executable,
-      `#!/usr/bin/env bun
-const record = process.env.FAKE_HERDR_RECORD;
-const args = process.argv.slice(2);
-await Bun.write(record, (await Bun.file(record).exists() ? await Bun.file(record).text() : '') + JSON.stringify(args) + '\\n');
-const reply = async (value, code = 0) => { await Bun.stdout.write(JSON.stringify(value) + '\\n'); process.exit(code); };
-if (args[0] === 'ls') {
-  await reply({ spaces: [
-    { id: 'vps/sp2', name: 'remote', machine: 'vps', tabs: [{ id: 'vps/tb2', terminals: [{ terminal: 'vps/t8' }] }] },
-    { id: 'sp1', name: 'repo', machine: null, tabs: [{ id: 'tb1', terminals: [{ terminal: 't7' }] }] },
-  ] });
-}
-if (args[0] === 'do' && args[1] === 'tab.new') {
-  if (process.env.FAKE_HERDR_APP_FAIL) await reply({ error: 'no space sp1' }, 1);
-  if (process.env.FAKE_HERDR_APP_EXECUTE) {
-    // herdr-core starts the tab's terminal with its own identity.
-    const { argv, folder } = JSON.parse(args[2]);
-    const result = Bun.spawnSync(argv, { cwd: folder, env: { ...process.env, HC_TERMINAL_ID: 't9' } });
-    await Bun.stderr.write(result.stderr);
-  }
-  await reply({ space: 'sp1', tab: 'tb9', terminal: 't9' });
-}
-await reply({ ok: true });
-`
-    );
-    await chmod(executable, 0o755);
-
-    // Horde places a terminal labeled for a new tab on a later listing, the
-    // way it adopts terminals that herdr-core starts.
-    const frontend = join(directory, 'horde');
-    await writeFile(
-      frontend,
-      `#!/usr/bin/env bun
-const record = process.env.FAKE_HERDR_RECORD;
-const state = process.env.FAKE_FRONTEND_STATE;
-const args = process.argv.slice(2);
-await Bun.write(record, (await Bun.file(record).exists() ? await Bun.file(record).text() : '') + JSON.stringify(['horde', ...args]) + '\\n');
-const reply = async (value, code = 0) => { await Bun.stdout.write(JSON.stringify(value, null, 2) + '\\n'); process.exit(code); };
-if (args[0] === 'ls') {
-  const spaces = [
-    { id: 'vps/sp2', name: 'remote', machine: 'vps', tabs: [{ id: 'vps/tb2', terminals: [{ terminal: 'vps/t8' }] }] },
-    { id: 'sp1', name: 'repo', machine: null, tabs: [{ id: 'tb1', terminals: [{ terminal: 't7' }] }] },
-  ];
-  if (await Bun.file(state).exists()) {
-    const started = JSON.parse(await Bun.file(state).text());
-    if (process.env.FAKE_FRONTEND_LS_FAIL) {
-      await Bun.stderr.write('horde: no Herdr window at sock\\n');
-      process.exit(2);
-    }
-    if (started.listings > 0 && !process.env.FAKE_FRONTEND_NEVER_SHOWS) {
-      spaces.find((space) => space.id === started.space).tabs.push({ id: started.tab, terminals: [{ terminal: started.terminal }] });
-    }
-    await Bun.write(state, JSON.stringify({ ...started, listings: started.listings + 1 }));
-  }
-  await reply({ spaces, recent: [] });
-}
-if (args[0] === 'do' && process.env.FAKE_FRONTEND_FAIL === args[1]) {
-  await reply({ error: 'Horde is not connected to herdr-core' }, 1);
-}
-await reply({ ok: true });
-`
-    );
-    await chmod(frontend, 0o755);
-
-    const core = join(directory, 'hc');
-    await writeFile(
-      core,
-      `#!/usr/bin/env bun
-const record = process.env.FAKE_HERDR_RECORD;
-const args = process.argv.slice(2);
-await Bun.write(record, (await Bun.file(record).exists() ? await Bun.file(record).text() : '') + JSON.stringify(['hc', ...args]) + '\\n');
-if (args[0] === 'run') {
-  if (process.env.FAKE_HC_FAIL) {
-    await Bun.stderr.write('herdr-core is not running\\n');
-    process.exit(3);
-  }
-  const label = (key) => args.find((value, index) => args[index - 1] === '--label' && value.startsWith(key + '='))?.slice(key.length + 1);
-  await Bun.write(process.env.FAKE_FRONTEND_STATE, JSON.stringify({ space: label('herdr.space'), tab: label('herdr.tab'), terminal: 't9', listings: 0 }));
-  if (process.env.FAKE_HC_EXECUTE) {
-    // herdr-core starts the terminal with its own identity.
-    const argv = args.slice(args.indexOf('--') + 1);
-    const result = Bun.spawnSync(argv, { cwd: args[args.indexOf('--cwd') + 1], env: { ...process.env, HC_TERMINAL_ID: 't9' } });
-    await Bun.stderr.write(result.stderr);
-  }
-  await Bun.stdout.write(JSON.stringify({ address: 't9', labels: {} }) + '\\n');
-}
-if (args[0] === 'get') {
-  if (process.env.FAKE_HC_REMOVED) {
-    await Bun.stderr.write(JSON.stringify({ error: { kind: 'not_found', message: 'no terminal "t9"' } }) + '\\n');
-    process.exit(3);
-  }
-  await Bun.stdout.write(JSON.stringify({ address: 't9', state: process.env.FAKE_HC_FINISHED ? 'finished' : 'live' }) + '\\n');
-}
-`
-    );
-    await chmod(core, 0o755);
-  });
-
-  test('drives the Herdr app when the frontend selection file is missing', async () => {
-    const herdr = createAppAdapter({});
-
-    expect(await herdr.openReviewCommand(pullRequest)).toEqual({ ok: true });
-
-    const [list, create] = await calls();
-    expect(list).toEqual(['ls']);
-    expect(create.slice(0, 2)).toEqual(['do', 'tab.new']);
-  });
-
-  test('drives the Herdr app when the frontend selection file names it', async () => {
-    await selectFrontend('herdr-app\n');
-    const herdr = createAppAdapter({});
-
-    expect(await herdr.openReviewCommand(pullRequest)).toEqual({ ok: true });
-
-    const [list, create] = await calls();
-    expect(list).toEqual(['ls']);
-    expect(create.slice(0, 2)).toEqual(['do', 'tab.new']);
-  });
-
-  test('drives the Herdr app when the frontend selection names neither app', async () => {
-    await selectFrontend('herdr\n');
-    const herdr = createAppAdapter({});
-
-    expect(await herdr.openReviewCommand(pullRequest)).toEqual({ ok: true });
-
-    expect((await calls())[0]).toEqual(['ls']);
-  });
-
-  test('ignores a frontend selection in the Herdr configuration directory', async () => {
-    await mkdir(join(directory, 'config', 'herdr'), { recursive: true });
-    await writeFile(
-      join(directory, 'config', 'herdr', 'frontend'),
-      'herdr-frontend\n'
-    );
-    const herdr = createAppAdapter({});
-
-    expect(await herdr.openReviewCommand(pullRequest)).toEqual({ ok: true });
-
-    expect((await calls())[0]).toEqual(['ls']);
-  });
-
-  test('ignores a frontend selection in the old herdr-frontend configuration directory', async () => {
-    await mkdir(join(directory, 'config', 'herdr-frontend'), {
-      recursive: true,
-    });
-    await writeFile(
-      join(directory, 'config', 'herdr-frontend', 'frontend'),
-      'herdr-frontend\n'
-    );
-    const herdr = createAppAdapter({});
-
-    expect(await herdr.openReviewCommand(pullRequest)).toEqual({ ok: true });
-
-    expect((await calls())[0]).toEqual(['ls']);
-  });
-
-  test('opens the Review Command in a Horde tab started by herdr-core when the selection file names it', async () => {
-    await selectFrontend('  herdr-frontend\n');
-    const herdr = createAppAdapter({
-      KEEP: 'yes',
-      HC_TERMINAL_ID: 't7',
-    });
-
-    expect(await herdr.openReviewCommand(pullRequest)).toEqual({ ok: true });
-
-    const recorded = await calls();
-    const run = recorded[1] ?? [];
-    const tab = String(run[11]).replace('herdr.tab=', '');
-    expect(tab).toMatch(/^tb[0-9a-f]{32}$/);
-    expect(recorded).toEqual([
-      ['horde', 'ls'],
-      [
-        'hc',
-        'run',
-        '--bg',
-        '--keep',
-        '--no-parent',
-        '--json',
-        '--cwd',
-        directory,
-        '--label',
-        'herdr.space=sp1',
-        '--label',
-        `herdr.tab=${tab}`,
-        '--',
-        '/usr/bin/env',
-        'KEEP=yes',
-        `REVIEW_PR_URL=${pullRequest.url}`,
-        `REVIEW_PR_REPOSITORY=${pullRequest.repository}`,
-        'REVIEW_PR_NUMBER=42',
-        `REVIEW_PR_TITLE=${pullRequest.title}`,
-        `REVIEW_PR_AUTHOR=${pullRequest.author}`,
-        'REVIEW_PR_IS_DRAFT=false',
-        `REVIEW_PR_STATE=${pullRequest.state}`,
-        `REVIEW_PR_CREATED_AT=${pullRequest.createdAt}`,
-        `REVIEW_PR_UPDATED_AT=${pullRequest.updatedAt}`,
-        '/bin/sh',
-        '-c',
-        `/bin/sh -c 'pi --prompt "Review $REVIEW_PR_URL"'; horde do agent.focus '{"terminal":"t7"}'`,
-      ],
-      // The window places the terminal on a later listing.
-      ['horde', 'ls'],
-      ['hc', 'get', '--json', 't9'],
-      ['horde', 'ls'],
-      [
-        'horde',
-        'do',
-        'tab.rename',
-        JSON.stringify({ id: tab, name: 'Review #42@widgets' }),
-      ],
-      ['horde', 'do', 'agent.focus', '{"terminal":"t9"}'],
-    ]);
-  });
-
-  test('runs Lumen in a Horde tab, saves its comments, and refocuses the Review Queue', async () => {
-    await selectFrontend('herdr-frontend');
-    const destination = join(
-      '/tmp/review/lumen',
-      testOwner,
-      'frontend',
-      '78.txt'
-    );
-    const herdr = createAppAdapter(
-      {},
-      { FAKE_HC_EXECUTE: '1', FAKE_LUMEN_STDOUT: 'frontend comments' }
-    );
-
-    expect(
-      await herdr.openDiff({
-        ...pullRequest,
-        repository: `${testOwner}/frontend`,
-        number: 78,
-      })
-    ).toEqual({ ok: true });
-
-    expect(await readFile(destination, 'utf8')).toBe('frontend comments');
-    // The tab's terminal ends with its program, so nothing kills it.
-    expect((await calls()).slice(2, 3)).toEqual([
-      ['horde', 'do', 'agent.focus', '{"terminal":"t7"}'],
-    ]);
-  });
-
-  test('reads the frontend selection under HOME when XDG_CONFIG_HOME is empty', async () => {
-    const home = join(directory, 'home');
-    await mkdir(join(home, '.config', 'horde'), { recursive: true });
-    await writeFile(
-      join(home, '.config', 'horde', 'frontend'),
-      'herdr-frontend\n'
-    );
-    const herdr = createAppAdapter({}, { XDG_CONFIG_HOME: '', HOME: home });
-
-    expect(await herdr.openReviewCommand(pullRequest)).toEqual({ ok: true });
-
-    expect((await calls())[0]).toEqual(['horde', 'ls']);
-  });
-
-  test('reads the frontend selection for each action', async () => {
-    const herdr = createAppAdapter({});
-
-    expect(await herdr.openReviewCommand(pullRequest)).toEqual({ ok: true });
-    await selectFrontend('herdr-frontend\n');
-    expect(await herdr.openReviewCommand(pullRequest)).toEqual({ ok: true });
-
-    const recorded = await calls();
-    expect(recorded[0]).toEqual(['ls']);
-    expect(recorded[2]).toEqual(['horde', 'ls']);
-  });
-
-  test('refuses a terminal the Horde window shows only on another machine', async () => {
-    await selectFrontend('herdr-frontend\n');
-    const herdr = createAppAdapter({}, {}, 'vps/t8');
-
-    expect(await herdr.openReviewCommand(pullRequest)).toEqual({
-      ok: false,
-      failure: {
-        operation: 'createTab',
-        message:
-          'The Horde window does not show this terminal. Run review in a Horde tab on this computer.',
-        stderr: '',
-      },
-    });
-    expect(await calls()).toEqual([['horde', 'ls']]);
-  });
-
-  test('falls back to Herdr when the Horde window does not show an inherited terminal', async () => {
-    await selectFrontend('herdr-frontend\n');
-    const herdr = createAppAdapter(
-      {},
-      {
-        HERDR_ENV: '1',
-        HERDR_WORKSPACE_ID: 'w1',
-        HERDR_TAB_ID: 'w1:t1',
-      },
-      't8'
-    );
-
-    expect(await herdr.openReviewCommand(pullRequest)).toEqual({ ok: true });
-
-    const [list, create] = await calls();
-    expect(list).toEqual(['horde', 'ls']);
-    expect(create.slice(0, 4)).toEqual(['tab', 'create', '--workspace', 'w1']);
-  });
-
-  test('returns the herdr-core error when the terminal cannot start', async () => {
-    await selectFrontend('herdr-frontend\n');
-    const herdr = createAppAdapter({}, { FAKE_HC_FAIL: '1' });
-
-    expect(await herdr.openReviewCommand(pullRequest)).toEqual({
-      ok: false,
-      failure: {
-        operation: 'createTab',
-        message: 'herdr-core CLI failed while trying to create a Herdr tab.',
-        exitCode: 3,
-        stderr: 'herdr-core is not running\n',
-      },
-    });
-  });
-
-  test('succeeds when the command ends before Horde shows its tab', async () => {
-    await selectFrontend('herdr-frontend\n');
-    const herdr = createAppAdapter(
-      {},
-      { FAKE_FRONTEND_NEVER_SHOWS: '1', FAKE_HC_FINISHED: '1' }
-    );
-
-    expect(await herdr.openReviewCommand(pullRequest)).toEqual({ ok: true });
-
-    expect((await calls()).slice(2)).toEqual([
-      ['horde', 'ls'],
-      ['hc', 'get', '--json', 't9'],
-    ]);
-  });
-
-  test('succeeds when the command ends and its tab is gone before focus', async () => {
-    await selectFrontend('herdr-frontend\n');
-    const herdr = createAppAdapter(
-      {},
-      { FAKE_FRONTEND_FAIL: 'agent.focus', FAKE_HC_REMOVED: '1' }
-    );
-
-    expect(await herdr.openReviewCommand(pullRequest)).toEqual({ ok: true });
-
-    expect((await calls()).at(-1)).toEqual(['hc', 'get', '--json', 't9']);
-  });
-
-  test('ends the started terminal when Horde stops answering before it shows the tab', async () => {
-    await selectFrontend('herdr-frontend\n');
-    const herdr = createAppAdapter({}, { FAKE_FRONTEND_LS_FAIL: '1' });
-
-    expect(await herdr.openReviewCommand(pullRequest)).toEqual({
-      ok: false,
-      failure: {
-        operation: 'createTab',
-        message: 'Horde CLI failed while trying to create a Herdr tab.',
-        exitCode: 2,
-        stderr: 'horde: no Herdr window at sock\n',
-      },
-    });
-    expect((await calls()).slice(2)).toEqual([
-      ['horde', 'ls'],
-      ['hc', 'kill', 't9'],
-    ]);
-  });
-
-  test('returns the Horde error when the new tab cannot be focused', async () => {
-    await selectFrontend('herdr-frontend\n');
-    const herdr = createAppAdapter({}, { FAKE_FRONTEND_FAIL: 'agent.focus' });
-
-    expect(await herdr.openReviewCommand(pullRequest)).toEqual({
-      ok: false,
-      failure: {
-        operation: 'focusTab',
-        message: 'Horde CLI failed while trying to focus the Herdr tab.',
-        exitCode: 1,
-        stderr: `${JSON.stringify({ error: 'Horde is not connected to herdr-core' }, null, 2)}\n`,
-      },
-    });
-  });
-
-  test('opens the Review Command in a new tab of the Review Queue space with the pull request environment', async () => {
-    const herdr = createAppAdapter({
-      KEEP: 'yes',
-      REVIEW_PR_TITLE: 'old',
-      HC_TERMINAL_ID: 't7',
-      HC_SCOPE: 'review-scope',
-    });
-
-    expect(await herdr.openReviewCommand(pullRequest)).toEqual({ ok: true });
-
-    const [list, create] = await calls();
-    expect(list).toEqual(['ls']);
-    expect(create.slice(0, 2)).toEqual(['do', 'tab.new']);
-    expect(JSON.parse(String(create[2]))).toEqual({
-      space: 'sp1',
-      name: 'Review #42@widgets',
-      folder: directory,
-      argv: [
-        '/usr/bin/env',
-        'KEEP=yes',
-        `REVIEW_PR_TITLE=${pullRequest.title}`,
-        `REVIEW_PR_URL=${pullRequest.url}`,
-        `REVIEW_PR_REPOSITORY=${pullRequest.repository}`,
-        'REVIEW_PR_NUMBER=42',
-        `REVIEW_PR_AUTHOR=${pullRequest.author}`,
-        'REVIEW_PR_IS_DRAFT=false',
-        `REVIEW_PR_STATE=${pullRequest.state}`,
-        `REVIEW_PR_CREATED_AT=${pullRequest.createdAt}`,
-        `REVIEW_PR_UPDATED_AT=${pullRequest.updatedAt}`,
-        '/bin/sh',
-        '-c',
-        `/bin/sh -c 'pi --prompt "Review $REVIEW_PR_URL"'; herdr-app do pane.focus '{"terminal":"t7"}'; herdr-app do terminal.kill "{\\"terminal\\":\\"$HC_TERMINAL_ID\\"}"`,
-      ],
-    });
-  });
-
-  test('runs Lumen in the tab, saves its comments, refocuses the Review Queue, and ends its own terminal', async () => {
-    const destination = join('/tmp/review/lumen', testOwner, 'app', '77.txt');
-    const herdr = createAppAdapter(
-      {},
-      { FAKE_HERDR_APP_EXECUTE: '1', FAKE_LUMEN_STDOUT: 'app comments' }
-    );
-
-    expect(
-      await herdr.openDiff({
-        ...pullRequest,
-        repository: `${testOwner}/app`,
-        number: 77,
-      })
-    ).toEqual({ ok: true });
-
-    expect(await readFile(destination, 'utf8')).toBe('app comments');
-    expect((await calls()).slice(2)).toEqual([
-      ['do', 'pane.focus', '{"terminal":"t7"}'],
-      ['do', 'terminal.kill', '{"terminal":"t9"}'],
-    ]);
-  });
-
-  test('uses the Herdr app when its terminal inherited Herdr context', async () => {
-    const herdr = createAppAdapter(
-      {},
-      {
-        HERDR_ENV: '1',
-        HERDR_WORKSPACE_ID: 'w1',
-        HERDR_TAB_ID: 'w1:t1',
-      }
-    );
-
-    expect(await herdr.openReviewCommand(pullRequest)).toEqual({ ok: true });
-
-    const [list, create] = await calls();
-    expect(list).toEqual(['ls']);
-    expect(create.slice(0, 2)).toEqual(['do', 'tab.new']);
-  });
-
-  test('falls back to Herdr when the window does not show an inherited terminal', async () => {
-    const herdr = createAppAdapter(
-      {},
-      {
-        HERDR_ENV: '1',
-        HERDR_WORKSPACE_ID: 'w1',
-        HERDR_TAB_ID: 'w1:t1',
-      },
-      't8'
-    );
-
-    expect(await herdr.openReviewCommand(pullRequest)).toEqual({ ok: true });
-
-    const [list, create, run] = await calls();
-    expect(list).toEqual(['ls']);
-    expect(create.slice(0, 4)).toEqual(['tab', 'create', '--workspace', 'w1']);
-    expect(run.slice(0, 3)).toEqual(['pane', 'run', 'w1:p9']);
-  });
-
-  test('refuses a terminal this window shows only on another machine', async () => {
-    const herdr = createAppAdapter({}, {}, 't8');
-
-    expect(await herdr.openReviewCommand(pullRequest)).toEqual({
-      ok: false,
-      failure: {
-        operation: 'createTab',
-        message:
-          'The Herdr app window does not show this terminal. Run review in a Herdr app tab on this computer.',
-        stderr: '',
-      },
-    });
-    expect(await calls()).toEqual([['ls']]);
-  });
-
-  test('returns the Herdr app error when the tab cannot be created', async () => {
-    const herdr = createAppAdapter({}, { FAKE_HERDR_APP_FAIL: '1' });
-
-    expect(await herdr.openReviewCommand(pullRequest)).toEqual({
-      ok: false,
-      failure: {
-        operation: 'createTab',
-        message: 'Herdr app CLI failed while trying to create a Herdr tab.',
-        exitCode: 1,
-        stderr: '{"error":"no space sp1"}\n',
-      },
-    });
-  });
-
-  test('requires Herdr or the Herdr app', () => {
-    expect(() =>
-      createHerdrCliAdapter({
-        reviewCommand: 'true',
-        workingDirectory: directory,
-        environment: {},
-        herdrEnvironment: { PATH: process.env.PATH },
-      })
-    ).toThrow(
-      'Start Herdr or the Herdr app, then run review inside one of its panes.'
-    );
-  });
-});
-
-function createAppAdapter(
-  environment: NodeJS.ProcessEnv,
-  extraHerdrEnvironment: NodeJS.ProcessEnv = {},
-  terminal = 't7'
-) {
-  return createHerdrCliAdapter({
-    reviewCommand: 'pi --prompt "Review $REVIEW_PR_URL"',
-    workingDirectory: directory,
-    environment,
-    herdrEnvironment: {
-      PATH: `${directory}:${process.env.PATH ?? ''}`,
-      HC_TERMINAL_ID: terminal,
-      XDG_CONFIG_HOME: join(directory, 'config'),
-      FAKE_HERDR_RECORD: join(directory, 'calls.jsonl'),
-      FAKE_FRONTEND_STATE: join(directory, 'frontend.json'),
-      ...extraHerdrEnvironment,
-    },
-  });
-}
-
-async function selectFrontend(contents: string): Promise<void> {
-  await mkdir(join(directory, 'config', 'horde'), { recursive: true });
-  await writeFile(join(directory, 'config', 'horde', 'frontend'), contents);
+async function writeExecutable(name: string, contents: string): Promise<void> {
+  const path = join(directory, name);
+  await writeFile(path, contents);
+  await chmod(path, 0o755);
 }

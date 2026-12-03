@@ -43,11 +43,11 @@ The inline review comments on one location in the diff: the comment that starts 
 _Avoid_: Inline comment chain, reply chain
 
 **Review Queue Tab**:
-The saved Herdr tab that contains the Review Queue. In the Herdr app, it is the tab showing the Review Queue's terminal. `review` makes a best-effort attempt to focus its Review Queue pane when a launched tool exits.
+The Horde tab showing the Review Queue's terminal (`HC_TERMINAL_ID`) in herdr-core's layout. `review` makes a best-effort attempt to focus the Review Queue's terminal when a launched tool exits.
 _Avoid_: Parent tab, caller tab
 
 **Herdr tab**:
-A tab created by Herdr or the Herdr app to run Lumen, a Diff Command, or a Review Command for the pull request under the Cursor.
+A tab `review` adds to the Review Queue Tab's space in herdr-core's layout, for a terminal started with `hc run`, to run Lumen, a Diff Command, or a Review Command for the pull request under the Cursor. Horde shows and focuses it.
 _Avoid_: Tool Tab, Cab, embedded terminal
 
 **Check**:

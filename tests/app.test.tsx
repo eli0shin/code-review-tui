@@ -2321,7 +2321,7 @@ describe('Pull request detail action failures', () => {
           ok: false,
           failure: {
             operation: 'createTab',
-            message: 'Herdr tab unavailable',
+            message: 'Tab unavailable',
             exitCode: 17,
             stderr: 'workspace unavailable',
           },
@@ -2541,7 +2541,7 @@ describe('Review Queue Herdr actions', () => {
         ok: false,
         failure: {
           operation: 'createTab',
-          message: 'Herdr CLI failed while trying to create a Herdr tab.',
+          message: 'herdr-core CLI failed while trying to create a tab.',
           exitCode: 17,
           stderr: 'workspace unavailable',
         },
@@ -2601,6 +2601,50 @@ describe('Review Queue Herdr actions', () => {
       frame.includes('Could not open diff')
     );
     expect(failure).toContain('Git or Jujutsu repository');
+    view.renderer.destroy();
+  });
+
+  test('shows why an opened tab was not focused as a notice until the next tab action', async () => {
+    const github = {
+      async loadReviewQueue() {
+        return success([pullRequest]);
+      },
+      loadPullRequestDetails: pendingDetails,
+      async submitReview() {
+        throw new Error('Review Submission is not part of this page test');
+      },
+    } satisfies GitHub;
+    const herdr = {
+      async openDiff() {
+        return { ok: true } as const;
+      },
+      async openReviewCommand() {
+        return {
+          ok: true,
+          notice: 'Opened Review #7@repo, but Horde could not focus it.',
+        } as const;
+      },
+    } satisfies Herdr;
+    const view = await testRender(reviewQueuePage(github, herdr), {
+      width: 100,
+      height: 30,
+    });
+    await view.waitForFrame((frame) => frame.includes(pullRequest.title));
+
+    await act(async () => view.mockInput.pressKey('c'));
+
+    const notice = await view.waitForFrame((frame) =>
+      frame.includes('Horde could not focus it.')
+    );
+    expect(notice).not.toContain('Could not open Review Command');
+
+    // A later tab action that focuses clears the stale notice.
+    await act(async () => view.mockInput.pressKey('d'));
+    await view.waitForFrame(
+      (frame) =>
+        frame.includes(pullRequest.title) &&
+        !frame.includes('Horde could not focus it.')
+    );
     view.renderer.destroy();
   });
 });
@@ -3185,7 +3229,7 @@ describe.each(terminalPalettes)(
             ok: false,
             failure: {
               operation: 'createTab',
-              message: 'Herdr CLI failed.',
+              message: 'herdr-core CLI failed.',
               stderr: 'action diagnostic',
             },
           } as const;

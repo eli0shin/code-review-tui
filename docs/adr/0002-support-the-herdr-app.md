@@ -11,3 +11,5 @@ A frontend selection file, `${XDG_CONFIG_HOME:-$HOME/.config}/herdr/frontend`, n
 The frontend selection file has since moved to `${XDG_CONFIG_HOME:-$HOME/.config}/herdr-frontend/frontend`, herdr-frontend's own configuration directory, because `~/.config/herdr/` belongs to Herdr and is not present on every computer. `review` reads only the new path.
 
 Superseded in part by [ADR 0004](./0004-drive-horde-by-its-new-name.md): herdr-frontend is now Horde, `review` runs `horde`, and the selection file is `${XDG_CONFIG_HOME:-$HOME/.config}/horde/frontend`.
+
+Superseded by [ADR 0005](./0005-use-only-herdr-core-and-horde.md): `review` now supports only herdr-core and Horde.

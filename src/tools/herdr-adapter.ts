@@ -1,9 +1,20 @@
 import { spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
-import { access, readFile } from 'node:fs/promises';
+import { access } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { PullRequestSummary } from '../domain/pull-request.ts';
+import {
+  type Core,
+  connectCore,
+  CoreError,
+  freshId,
+  isRecord,
+  killTerminal,
+  parseJson,
+  placeTerminal,
+  spaceShowing,
+  terminalEnded,
+} from './herdr-core.ts';
 import type {
   Herdr,
   HerdrFailure,
@@ -19,11 +30,6 @@ type AdapterOptions = {
   readonly herdrEnvironment?: Readonly<NodeJS.ProcessEnv>;
 };
 
-type HerdrContext = {
-  readonly workspaceId: string;
-  readonly reviewQueueTabId: string;
-};
-
 type TabAction =
   | { readonly kind: 'lumen' }
   | {
@@ -37,26 +43,31 @@ type ProcessOutput = {
   readonly stderr: string;
 };
 
-// Herdr (the TUI) and the Herdr app are separate products. In the app, the
-// terminals run in herdr-core and `herdr-app` arranges them in tabs.
-// Horde is another window over herdr-core with the same `ls | do` CLI; the
-// frontend selection file names which of the two `review` drives.
-type AppProgram = 'herdr-app' | 'horde';
-type HerdrProgram = 'herdr' | AppProgram | 'hc';
+type Failed = { readonly ok: false; readonly failure: HerdrFailure };
 
-// How long Horde may take to place a new terminal in its tab.
+// How long focus waits for Horde to mirror the new tab, so it lands on the
+// tab rather than a peek.
 const HORDE_TAB_TIMEOUT_MS = 5000;
 const HORDE_TAB_POLL_MS = 50;
 
-type OpenTab = (
-  action: TabAction,
-  pullRequest: PullRequestSummary
-) => Promise<HerdrResult>;
-
+// herdr-core runs the terminals and keeps the layout; Horde, the window,
+// mirrors it. `review` starts each tab's terminal with `hc run`, places it in
+// herdr-core's layout document, and asks Horde only to focus it.
 export function createHerdrCliAdapter(options: AdapterOptions): Herdr {
   const herdrEnvironment = options.herdrEnvironment ?? process.env;
-  const open = tabOpener(options, herdrEnvironment);
+  const reviewQueueTerminal = herdrEnvironment.HC_TERMINAL_ID?.trim();
+  if (!reviewQueueTerminal) {
+    throw new Error('Run review inside a Horde tab.');
+  }
 
+  const open = (action: TabAction, pullRequest: PullRequestSummary) =>
+    openTab(
+      options,
+      herdrEnvironment,
+      reviewQueueTerminal,
+      action,
+      pullRequest
+    );
   const diff = (
     options.diffCommand === undefined
       ? { kind: 'lumen' }
@@ -74,44 +85,13 @@ export function createHerdrCliAdapter(options: AdapterOptions): Herdr {
   };
 }
 
-function tabOpener(
-  options: AdapterOptions,
-  herdrEnvironment: Readonly<NodeJS.ProcessEnv>
-): OpenTab {
-  // The Herdr app wins over HERDR_ENV: when Herdr launched herdr-core, the
-  // app's terminals inherit Herdr's markers. Herdr panes started from an app
-  // terminal inherit HC_TERMINAL_ID too, so they fall back to Herdr when the
-  // window does not show that terminal.
-  const terminal = herdrEnvironment.HC_TERMINAL_ID?.trim();
-  if (terminal) {
-    const fallback =
-      herdrEnvironment.HERDR_ENV === '1'
-        ? optionalContext(herdrEnvironment)
-        : undefined;
-    return (action, pullRequest) =>
-      openHerdrAppTab(
-        options,
-        herdrEnvironment,
-        terminal,
-        action,
-        pullRequest,
-        fallback
-      );
-  }
-  if (herdrEnvironment.HERDR_ENV === '1') {
-    const context = readContext(herdrEnvironment);
-    return (action, pullRequest) =>
-      openHerdrTab(options, herdrEnvironment, context, action, pullRequest);
-  }
-  throw new Error(
-    'Start Herdr or the Herdr app, then run review inside one of its panes.'
-  );
-}
-
-async function openHerdrTab(
+// The tab runs `review`'s environment and the launched command through
+// `/usr/bin/env` and `/bin/sh`, then puts focus back on the Review Queue. Its
+// terminal ends with the program, and Horde then removes its pane and tab.
+async function openTab(
   options: AdapterOptions,
   herdrEnvironment: Readonly<NodeJS.ProcessEnv>,
-  context: HerdrContext,
+  reviewQueueTerminal: string,
   action: TabAction,
   pullRequest: PullRequestSummary
 ): Promise<HerdrResult> {
@@ -125,275 +105,164 @@ async function openHerdrTab(
     );
   }
 
-  const environment = childEnvironment(
-    options.environment,
-    action,
-    pullRequest
-  );
-  const create = await runHerdr(
-    [
-      'tab',
-      'create',
-      '--workspace',
-      context.workspaceId,
-      '--cwd',
-      options.workingDirectory,
-      '--label',
-      tabLabel(action, pullRequest),
-      '--no-focus',
-      ...environmentArguments(environment),
-    ],
-    herdrEnvironment,
-    'createTab'
-  );
-  if (!create.ok) return create;
+  const core = connectCore(herdrEnvironment);
+  try {
+    let space: string | undefined;
+    try {
+      space = await spaceShowing(core, reviewQueueTerminal);
+    } catch (error) {
+      return coreFailed('createTab', error);
+    }
+    if (space === undefined) {
+      return failed(
+        'createTab',
+        'Horde does not show this terminal. Run review in a Horde tab on this computer.'
+      );
+    }
 
-  const created = parseCreatedTab(create.value);
-  if (!created.ok) return created;
+    // herdr-core gives each terminal its own HC_* identity.
+    const environment = Object.entries(
+      childEnvironment(options.environment, action, pullRequest)
+    ).filter(([name]) => !name.startsWith('HC_'));
+    const cleanup = `horde do agent.focus ${shellQuote(JSON.stringify({ terminal: reviewQueueTerminal }))}`;
+    const tab = freshId('tb');
+    const tabName = tabLabel(action, pullRequest);
+    const run = await runProgram(
+      'hc',
+      [
+        'run',
+        '--bg',
+        '--keep',
+        '--no-parent',
+        '--json',
+        '--cwd',
+        options.workingDirectory,
+        '--label',
+        `herdr.space=${space}`,
+        '--label',
+        `herdr.tab=${tab}`,
+        '--',
+        '/usr/bin/env',
+        ...environment.map(([name, value]) => `${name}=${value}`),
+        '/bin/sh',
+        '-c',
+        tabScript(action, pullRequest, cleanup),
+      ],
+      herdrEnvironment,
+      'createTab'
+    );
+    if (!run.ok) return run;
+    const terminal = parseStartedTerminal(run.value);
+    if (!terminal.ok) return terminal;
 
-  const cleanup = `herdr tab focus ${shellQuote(context.reviewQueueTabId)}; herdr tab close ${shellQuote(created.value.tabId)}`;
-  const script = tabScript(action, pullRequest, cleanup);
-  const command =
-    action.kind === 'lumen' ? `/bin/sh -c ${shellQuote(script)}` : script;
-  const run = await runHerdr(
-    ['pane', 'run', created.value.paneId, command],
-    herdrEnvironment,
-    'runCommand'
-  );
-  if (!run.ok) return run;
+    try {
+      await placeTerminal(core, {
+        terminal: terminal.value,
+        space,
+        tab,
+        tabName,
+        folder: options.workingDirectory,
+      });
+    } catch (error) {
+      // Don't leave a command running where nothing shows it.
+      await killTerminal(core, terminal.value).catch(() => undefined);
+      return coreFailed('placeTab', error);
+    }
 
-  const focus = await runHerdr(
-    ['tab', 'focus', created.value.tabId],
+    const notice = await focusTab(herdrEnvironment, core, tab, terminal.value);
+    return notice === undefined
+      ? { ok: true }
+      : { ok: true, notice: `Opened ${tabName}, but ${notice}` };
+  } finally {
+    core.close();
+  }
+}
+
+// Focus lives only in the window, so it goes through Horde's CLI and fails
+// softly: the reason it could not focus, or nothing.
+async function focusTab(
+  herdrEnvironment: Readonly<NodeJS.ProcessEnv>,
+  core: Core,
+  tab: string,
+  terminal: string
+): Promise<string | undefined> {
+  const deadline = Date.now() + HORDE_TAB_TIMEOUT_MS;
+  for (;;) {
+    const listed = await runProgram(
+      'horde',
+      ['ls'],
+      herdrEnvironment,
+      'focusTab'
+    );
+    if (!listed.ok) return focusFailure(listed.failure);
+    if (hordeShows(listed.value, tab, terminal)) break;
+    // A command that returns at once can end before Horde shows it; it still
+    // ran, and there is nothing left to focus.
+    if (await terminalEnded(core, terminal)) return undefined;
+    if (Date.now() >= deadline) break;
+    await sleep(HORDE_TAB_POLL_MS);
+  }
+  const focus = await runProgram(
+    'horde',
+    ['do', 'agent.focus', JSON.stringify({ terminal })],
     herdrEnvironment,
     'focusTab'
   );
-  return focus.ok ? { ok: true } : focus;
+  if (focus.ok || (await terminalEnded(core, terminal))) return undefined;
+  return focusFailure(focus.failure);
 }
 
-// The Herdr app tab runs `review`'s environment and the launched command
-// through `/usr/bin/env` and `/bin/sh`, then puts focus back on the Review
-// Queue and ends its own terminal, which closes the tab.
-async function openHerdrAppTab(
-  options: AdapterOptions,
-  herdrEnvironment: Readonly<NodeJS.ProcessEnv>,
-  reviewQueueTerminal: string,
-  action: TabAction,
-  pullRequest: PullRequestSummary,
-  fallback?: HerdrContext
-): Promise<HerdrResult> {
-  if (
-    action.kind === 'lumen' &&
-    !(await isInsideRepository(options.workingDirectory))
-  ) {
-    return failed(
-      'createTab',
-      'lumen diff requires review to start inside a Git or Jujutsu repository.'
-    );
-  }
-
-  // Read for each action, so switching apps applies without a restart.
-  const app = await selectedApp(herdrEnvironment);
-  const listed = await runHerdr(['ls'], herdrEnvironment, 'createTab', app);
-  const space = listed.ok
-    ? findTerminalSpace(listed.value, reviewQueueTerminal, app)
-    : listed;
-  if (!space.ok) {
-    return fallback
-      ? openHerdrTab(options, herdrEnvironment, fallback, action, pullRequest)
-      : space;
-  }
-
-  // herdr-core gives each terminal its own HC_* identity.
-  const environment = Object.entries(
-    childEnvironment(options.environment, action, pullRequest)
-  ).filter(([name]) => !name.startsWith('HC_'));
-  const focusQueue = `${app} do ${app === 'herdr-app' ? 'pane.focus' : 'agent.focus'} ${shellQuote(JSON.stringify({ terminal: reviewQueueTerminal }))}`;
-  // The Herdr app leaves a shell when the program returns, so the tab ends its
-  // own terminal. A terminal `hc run` starts ends with its program.
-  const cleanup =
-    app === 'herdr-app'
-      ? `${focusQueue}; herdr-app do terminal.kill "{\\"terminal\\":\\"$HC_TERMINAL_ID\\"}"`
-      : focusQueue;
-  const tab = {
-    space: space.value,
-    name: tabLabel(action, pullRequest),
-    folder: options.workingDirectory,
-    argv: [
-      '/usr/bin/env',
-      ...environment.map(([name, value]) => `${name}=${value}`),
-      '/bin/sh',
-      '-c',
-      tabScript(action, pullRequest, cleanup),
-    ],
-  };
-  if (app === 'horde') {
-    return openHordeTab(herdrEnvironment, tab);
-  }
-  const created = await runHerdr(
-    ['do', 'tab.new', JSON.stringify(tab)],
-    herdrEnvironment,
-    'createTab',
-    'herdr-app'
-  );
-  return created.ok ? { ok: true } : created;
+function focusFailure(failure: HerdrFailure): string {
+  const output = (failure.stderr || failure.message).trim();
+  // `horde do` reports `{"error": …}` as pretty JSON; the CLI's own messages,
+  // such as when no window is open, are plain text.
+  const parsed = parseJson(output);
+  const reply = parsed.ok ? parsed.value : undefined;
+  const detail =
+    isRecord(reply) && typeof reply.error === 'string'
+      ? reply.error
+      : output.split('\n')[0];
+  return `Horde could not focus it${detail ? `: ${detail}` : '.'}`;
 }
 
-// Horde has no `tab.new`. herdr-core starts the terminal with the
-// labels that place it in a new tab of the space, then the window names the
-// tab and focuses its terminal once it shows it.
-async function openHordeTab(
-  herdrEnvironment: Readonly<NodeJS.ProcessEnv>,
-  tab: {
-    readonly space: string;
-    readonly name: string;
-    readonly folder: string;
-    readonly argv: readonly string[];
-  }
-): Promise<HerdrResult> {
-  const tabId = `tb${randomUUID().replaceAll('-', '')}`;
-  const run = await runHerdr(
-    [
-      'run',
-      '--bg',
-      '--keep',
-      '--no-parent',
-      '--json',
-      '--cwd',
-      tab.folder,
-      '--label',
-      `herdr.space=${tab.space}`,
-      '--label',
-      `herdr.tab=${tabId}`,
-      '--',
-      ...tab.argv,
-    ],
-    herdrEnvironment,
-    'createTab',
-    'hc'
-  );
-  if (!run.ok) return run;
-  const terminal = parseStartedTerminal(run.value);
-  if (!terminal.ok) return terminal;
-
-  // A command that returns at once can end before the window places or
-  // focuses its terminal; it still ran, so that is not a failure.
-  const shown = await waitForHordeTab(herdrEnvironment, tabId, terminal.value);
-  if (shown === 'ended') return { ok: true };
-  if (shown !== 'shown') {
-    // Don't leave a command running where nothing shows it.
-    await runHerdr(
-      ['kill', terminal.value],
-      herdrEnvironment,
-      'createTab',
-      'hc'
-    );
-    return shown;
-  }
-
-  const rename = await runHerdr(
-    ['do', 'tab.rename', JSON.stringify({ id: tabId, name: tab.name })],
-    herdrEnvironment,
-    'createTab',
-    'horde'
-  );
-  const focus = rename.ok
-    ? await runHerdr(
-        ['do', 'agent.focus', JSON.stringify({ terminal: terminal.value })],
-        herdrEnvironment,
-        'focusTab',
-        'horde'
-      )
-    : rename;
-  if (focus.ok || (await terminalEnded(herdrEnvironment, terminal.value))) {
-    return { ok: true };
-  }
-  return focus;
-}
-
-async function waitForHordeTab(
-  herdrEnvironment: Readonly<NodeJS.ProcessEnv>,
-  tabId: string,
+function hordeShows(
+  output: ProcessOutput,
+  tab: string,
   terminal: string
-): Promise<
-  'shown' | 'ended' | { readonly ok: false; readonly failure: HerdrFailure }
-> {
-  const deadline = Date.now() + HORDE_TAB_TIMEOUT_MS;
-  for (;;) {
-    const listed = await runHerdr(
-      ['ls'],
-      herdrEnvironment,
-      'createTab',
-      'horde'
-    );
-    if (!listed.ok) return listed;
-    const parsed = parseJson(listed.value, cliName('horde'));
-    if (!parsed.ok) return parsed;
-    const shown = localSpaces(parsed.value).some((space) =>
-      spaceTabs(space).some(
-        (tab) => tab.id === tabId && tabShowsTerminal(tab, terminal)
+): boolean {
+  const parsed = parseJson(output.stdout);
+  const listing = parsed.ok ? parsed.value : undefined;
+  const spaces =
+    isRecord(listing) && Array.isArray(listing.spaces) ? listing.spaces : [];
+  return spaces.some(
+    (space) =>
+      isRecord(space) &&
+      !space.machine &&
+      Array.isArray(space.tabs) &&
+      space.tabs.some(
+        (candidate) =>
+          isRecord(candidate) &&
+          candidate.id === tab &&
+          Array.isArray(candidate.terminals) &&
+          candidate.terminals.some(
+            (shown) => isRecord(shown) && shown.terminal === terminal
+          )
       )
-    );
-    if (shown) return 'shown';
-    // Horde places only live terminals.
-    if (await terminalEnded(herdrEnvironment, terminal)) return 'ended';
-    if (Date.now() >= deadline) {
-      return failed(
-        'createTab',
-        `The Horde window did not show the new tab within ${HORDE_TAB_TIMEOUT_MS / 1000} seconds.`,
-        undefined,
-        listed.value.stderr
-      );
-    }
-    await sleep(HORDE_TAB_POLL_MS);
-  }
-}
-
-// Whether herdr-core reports the terminal finished or no longer has it.
-async function terminalEnded(
-  herdrEnvironment: Readonly<NodeJS.ProcessEnv>,
-  terminal: string
-): Promise<boolean> {
-  const got = await runHerdr(
-    ['get', '--json', terminal],
-    herdrEnvironment,
-    'createTab',
-    'hc'
   );
-  if (!got.ok) return got.failure.stderr?.includes('"not_found"') ?? false;
-  const parsed = parseJson(got.value, 'herdr-core CLI');
-  return (
-    parsed.ok && isRecord(parsed.value) && parsed.value.state === 'finished'
-  );
-}
-
-// The selection file lives in Horde's own configuration directory. Its word
-// for Horde is still `herdr-frontend`, the app's old name. Missing,
-// unreadable, or unknown contents select the Herdr app.
-async function selectedApp(
-  environment: Readonly<NodeJS.ProcessEnv>
-): Promise<AppProgram> {
-  const configHome =
-    environment.XDG_CONFIG_HOME ||
-    (environment.HOME ? join(environment.HOME, '.config') : undefined);
-  if (configHome === undefined) return 'herdr-app';
-  try {
-    const selection = await readFile(
-      join(configHome, 'horde', 'frontend'),
-      'utf8'
-    );
-    return selection.trim() === 'herdr-frontend' ? 'horde' : 'herdr-app';
-  } catch {
-    return 'herdr-app';
-  }
 }
 
 function parseStartedTerminal(
   output: ProcessOutput
-):
-  | { readonly ok: true; readonly value: string }
-  | { readonly ok: false; readonly failure: HerdrFailure } {
-  const parsed = parseJson(output, 'herdr-core CLI');
-  if (!parsed.ok) return parsed;
+): { readonly ok: true; readonly value: string } | Failed {
+  const parsed = parseJson(output.stdout);
+  if (!parsed.ok) {
+    return failed(
+      'createTab',
+      `herdr-core CLI returned malformed JSON: ${parsed.error}`,
+      undefined,
+      output.stderr
+    );
+  }
   const record = isRecord(parsed.value) ? parsed.value : {};
   const address =
     record.address ??
@@ -409,81 +278,13 @@ function parseStartedTerminal(
   );
 }
 
-function findTerminalSpace(
-  output: ProcessOutput,
-  terminal: string,
-  app: AppProgram
-):
-  | { readonly ok: true; readonly value: string }
-  | { readonly ok: false; readonly failure: HerdrFailure } {
-  const parsed = parseJson(output, cliName(app));
-  if (!parsed.ok) return parsed;
-  for (const space of localSpaces(parsed.value)) {
-    if (spaceTabs(space).some((tab) => tabShowsTerminal(tab, terminal))) {
-      return { ok: true, value: space.id };
-    }
-  }
-  const window = app === 'herdr-app' ? 'Herdr app' : 'Horde';
-  return failed(
-    'createTab',
-    `The ${window} window does not show this terminal. Run review in a ${window} tab on this computer.`,
-    undefined,
-    output.stderr
-  );
-}
-
-// The spaces on this computer in an `ls` listing. Spaces on other machines
-// hold their terminals there.
-function localSpaces(
-  listing: unknown
-): (Record<string, unknown> & { readonly id: string })[] {
-  const spaces =
-    isRecord(listing) && Array.isArray(listing.spaces) ? listing.spaces : [];
-  return spaces.filter(
-    (space): space is Record<string, unknown> & { readonly id: string } =>
-      isRecord(space) && !space.machine && typeof space.id === 'string'
-  );
-}
-
-function spaceTabs(space: Record<string, unknown>): Record<string, unknown>[] {
-  return Array.isArray(space.tabs) ? space.tabs.filter(isRecord) : [];
-}
-
-function tabShowsTerminal(
-  tab: Record<string, unknown>,
-  terminal: string
-): boolean {
-  return (
-    Array.isArray(tab.terminals) &&
-    tab.terminals.some(
-      (candidate) => isRecord(candidate) && candidate.terminal === terminal
-    )
-  );
-}
-
-function cliName(program: HerdrProgram): string {
-  switch (program) {
-    case 'herdr':
-      return 'Herdr CLI';
-    case 'herdr-app':
-      return 'Herdr app CLI';
-    case 'horde':
-      return 'Horde CLI';
-    case 'hc':
-      return 'herdr-core CLI';
-  }
-}
-
-async function runHerdr(
+async function runProgram(
+  program: 'hc' | 'horde',
   arguments_: readonly string[],
   environment: Readonly<NodeJS.ProcessEnv>,
-  operation: HerdrOperation,
-  program: HerdrProgram = 'herdr'
-): Promise<
-  | { readonly ok: true; readonly value: ProcessOutput }
-  | { readonly ok: false; readonly failure: HerdrFailure }
-> {
-  const cli = cliName(program);
+  operation: HerdrOperation
+): Promise<{ readonly ok: true; readonly value: ProcessOutput } | Failed> {
+  const cli = program === 'hc' ? 'herdr-core CLI' : 'Horde CLI';
   const subprocess = spawn(program, [...arguments_], {
     env: { ...environment },
     shell: false,
@@ -520,94 +321,11 @@ async function runHerdr(
       operation,
       `${cli} failed while trying to ${operationDescription(operation)}.`,
       outcome.exitCode ?? -1,
-      // `herdr-app do` and `horde do` report errors as JSON on stdout.
-      program === 'herdr-app' || program === 'horde' ? stderr || stdout : stderr
+      // `horde do` reports errors as JSON on stdout.
+      program === 'horde' ? stderr || stdout : stderr
     );
   }
   return { ok: true, value: { stdout, stderr } };
-}
-
-function parseCreatedTab(
-  output: ProcessOutput
-):
-  | { readonly ok: true; readonly value: { tabId: string; paneId: string } }
-  | { readonly ok: false; readonly failure: HerdrFailure } {
-  const parsed = parseJson(output);
-  if (!parsed.ok) return parsed;
-
-  try {
-    const result = recordField(parsed.value, 'result');
-    const tab = recordField(result, 'tab');
-    const pane = recordField(result, 'root_pane');
-    return {
-      ok: true,
-      value: {
-        tabId: stringField(tab, 'tab_id'),
-        paneId: stringField(pane, 'pane_id'),
-      },
-    };
-  } catch (error) {
-    return failed(
-      'createTab',
-      `Herdr CLI returned incompatible tab data: ${describeError(error)}`,
-      undefined,
-      output.stderr
-    );
-  }
-}
-
-function parseJson(
-  output: ProcessOutput,
-  cli = 'Herdr CLI'
-):
-  | { readonly ok: true; readonly value: unknown }
-  | { readonly ok: false; readonly failure: HerdrFailure } {
-  try {
-    const value: unknown = JSON.parse(output.stdout);
-    return { ok: true, value };
-  } catch (error) {
-    return failed(
-      'createTab',
-      `${cli} returned malformed JSON: ${describeError(error)}`,
-      undefined,
-      output.stderr
-    );
-  }
-}
-
-function readContext(environment: Readonly<NodeJS.ProcessEnv>): HerdrContext {
-  if (environment.HERDR_ENV !== '1') {
-    throw new Error('Start Herdr, then run review inside a Herdr pane.');
-  }
-  return {
-    workspaceId: requiredContextValue(
-      'HERDR_WORKSPACE_ID',
-      environment.HERDR_WORKSPACE_ID
-    ),
-    reviewQueueTabId: requiredContextValue(
-      'HERDR_TAB_ID',
-      environment.HERDR_TAB_ID
-    ),
-  };
-}
-
-function optionalContext(
-  environment: Readonly<NodeJS.ProcessEnv>
-): HerdrContext | undefined {
-  try {
-    return readContext(environment);
-  } catch {
-    return undefined;
-  }
-}
-
-function requiredContextValue(name: string, value: string | undefined): string {
-  if (!value?.trim()) {
-    throw new Error(
-      `Herdr did not provide ${name}. Run review inside a Herdr pane.`
-    );
-  }
-  return value;
 }
 
 function childEnvironment(
@@ -636,17 +354,8 @@ function childEnvironment(
   return environment;
 }
 
-function environmentArguments(
-  environment: Readonly<Record<string, string>>
-): string[] {
-  return Object.entries(environment).flatMap(([name, value]) => [
-    '--env',
-    `${name}=${value}`,
-  ]);
-}
-
-// Herdr tabs are narrow, so the label leads with the pull request number and
-// drops the repository owner.
+// Tabs are narrow, so the label leads with the pull request number and drops
+// the repository owner.
 function tabLabel(action: TabAction, pullRequest: PullRequestSummary): string {
   const name = action.kind === 'lumen' ? 'Lumen' : action.name;
   const repositoryName = pullRequest.repository.split('/').at(-1);
@@ -688,34 +397,26 @@ async function isInsideRepository(start: string): Promise<boolean> {
   }
 }
 
-function recordField(value: unknown, field: string): Record<string, unknown> {
-  if (!isRecord(value) || !isRecord(value[field])) {
-    throw new Error(`response has no ${field}`);
-  }
-  return value[field];
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function stringField(value: Record<string, unknown>, field: string): string {
-  const fieldValue = value[field];
-  if (typeof fieldValue !== 'string') {
-    throw new Error(`${field} must be a string`);
-  }
-  return fieldValue;
-}
-
 function operationDescription(operation: HerdrOperation): string {
   switch (operation) {
     case 'createTab':
-      return 'create a Herdr tab';
-    case 'runCommand':
-      return 'run the command in the Herdr tab';
+      return 'create a tab';
+    case 'placeTab':
+      return 'place the tab in the layout';
     case 'focusTab':
-      return 'focus the Herdr tab';
+      return 'focus the tab';
   }
+}
+
+function coreFailed(operation: HerdrOperation, error: unknown): Failed {
+  return failed(
+    operation,
+    `herdr-core failed while trying to ${operationDescription(operation)}.`,
+    undefined,
+    error instanceof CoreError
+      ? `${error.message} (${error.kind})`
+      : describeError(error)
+  );
 }
 
 function failed(
@@ -723,7 +424,7 @@ function failed(
   message: string,
   exitCode?: number,
   stderr?: string
-): { readonly ok: false; readonly failure: HerdrFailure } {
+): Failed {
   return {
     ok: false,
     failure: {
