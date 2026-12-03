@@ -10,3 +10,5 @@ After the requested command returns, the launched shell makes a best-effort atte
 - The Herdr adapter executes explicit immediate `herdr tab create`, `herdr pane run`, and `herdr tab focus` CLI calls and parses only the created tab and pane IDs. The pane shell later executes the appended focus and close calls.
 - `review` does not open a Herdr socket, implement its protocol, subscribe to events, or track launched command lifecycle.
 - `review` does not embed child terminal emulators or implement terminal multiplexing.
+
+Superseded by [ADR 0005](./0005-use-only-herdr-core-and-horde.md): `review` now supports only herdr-core and Horde.

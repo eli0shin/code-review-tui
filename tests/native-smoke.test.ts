@@ -46,10 +46,12 @@ beforeAll(async () => {
     join(bin, 'ghp'),
     `#!/bin/sh\nprintf '%s\\n' "$*" >> "$FAKE_GH_RECORD"\nif [ -n "$FAKE_GH_HANG" ]; then\n  printf '%s' "$$" > "$FAKE_GH_HANG"\n  trap '' TERM\n  while :; do sleep 1; done\nfi\nprintf '{"value":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null},"stacks":true},"fetchedAt":1,"stale":false,"error":null}'\n`
   );
-  await writeExecutable(
-    join(bin, 'herdr'),
-    `#!/bin/sh\nprintf '%s\\n' "$*" >> "$FAKE_HERDR_RECORD"\nexit 99\n`
-  );
+  for (const program of ['hc', 'horde']) {
+    await writeExecutable(
+      join(bin, program),
+      `#!/bin/sh\nprintf '%s\\n' "$*" >> "$FAKE_HERDR_RECORD"\nexit 99\n`
+    );
+  }
   await Bun.write(
     join(configDirectory, 'config.json'),
     JSON.stringify({
@@ -67,11 +69,7 @@ beforeAll(async () => {
     PATH: `${bin}:${process.env.PATH ?? ''}`,
     XDG_CONFIG_HOME: join(directory, 'config'),
     XDG_STATE_HOME: stateDirectory,
-    HERDR_ENV: '1',
-    HERDR_WORKSPACE_ID: 'workspace-1',
-    HERDR_TAB_ID: 'queue-tab-1',
-    // A Herdr app terminal would take precedence over Herdr.
-    HC_TERMINAL_ID: undefined,
+    HC_TERMINAL_ID: 't7',
     FAKE_GH_RECORD: ghRecord,
     FAKE_HERDR_RECORD: herdrRecord,
   };

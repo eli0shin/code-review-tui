@@ -1,5 +1,7 @@
 # Herdr tool-switching boundary
 
+> Superseded: `review` no longer supports Herdr. See [ADR 0005](../docs/adr/0005-use-only-herdr-core-and-horde.md).
+
 ## Current decision
 
 Use the installed `herdr` CLI as the only Herdr boundary. The earlier direct-socket proposal is rejected. `review` does not open the Herdr socket or implement the Herdr protocol.
