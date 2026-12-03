@@ -2604,7 +2604,7 @@ describe('Review Queue Herdr actions', () => {
     view.renderer.destroy();
   });
 
-  test('shows why an opened tab was not focused as a notice', async () => {
+  test('shows why an opened tab was not focused as a notice until the next tab action', async () => {
     const github = {
       async loadReviewQueue() {
         return success([pullRequest]);
@@ -2616,7 +2616,7 @@ describe('Review Queue Herdr actions', () => {
     } satisfies GitHub;
     const herdr = {
       async openDiff() {
-        throw new Error('The diff is not part of this page test');
+        return { ok: true } as const;
       },
       async openReviewCommand() {
         return {
@@ -2637,6 +2637,14 @@ describe('Review Queue Herdr actions', () => {
       frame.includes('Horde could not focus it.')
     );
     expect(notice).not.toContain('Could not open Review Command');
+
+    // A later tab action that focuses clears the stale notice.
+    await act(async () => view.mockInput.pressKey('d'));
+    await view.waitForFrame(
+      (frame) =>
+        frame.includes(pullRequest.title) &&
+        !frame.includes('Horde could not focus it.')
+    );
     view.renderer.destroy();
   });
 });
