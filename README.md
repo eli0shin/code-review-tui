@@ -9,10 +9,10 @@ Run `review` inside a Horde tab. The application loads the configured GitHub pul
 - x64 or arm64 macOS, or glibc Linux. musl Linux is not supported.
 - [GitHub CLI](https://cli.github.com/) installed and authenticated with `gh auth login`.
 - [ghp](https://github.com/eli0shin/gh-proxy) 0.2.0 or newer installed and available on `PATH`. Review reads GitHub through ghp's cache, which every process on the machine shares, so many Review instances and agent sessions don't exhaust the GitHub rate limit. Install it with `curl -fsSL https://raw.githubusercontent.com/eli0shin/gh-proxy/main/install.sh | bash`.
-- herdr-core with `hc` on `PATH`, and Horde, its window, with `horde` on `PATH`.
+- herdr-core with `hc` on `PATH`, and a Horde release that reads the `herdr.tab_name` and `herdr.focus_from` terminal labels.
 - [Lumen](https://github.com/jnsahaj/lumen) installed and available on `PATH` if you do not configure a Diff Command.
 
-Run `review` in a Horde tab on this computer. Diff and Review Command tabs open in its space through herdr-core's layout, and Horde focuses them; when Horde is not running, the tab still opens and `review` says why it could not focus it. Start it in a Git or Jujutsu repository if you want to open Lumen.
+Run `review` in a Horde tab, on this computer or another machine. Diff and Review Command tabs open in its space, and a Horde window that is showing the Review Queue focuses them; when the tab closes, Horde goes back to the Review Queue. Start it in a Git or Jujutsu repository if you want to open Lumen.
 
 ## Install
 

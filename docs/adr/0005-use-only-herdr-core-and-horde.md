@@ -7,3 +7,5 @@ Horde keeps spaces, tabs, and splits in herdr-core's `herdr-app` document and mi
 Which space or tab is showing lives only in the window, so focus stays on Horde's CLI: `horde ls` to wait until the window shows the new tab, then `horde do agent.focus`, and `agent.focus` back to the Review Queue when the tab's command returns. Focus fails softly. When Horde is not running or cannot focus the tab, the action still succeeds and the Review Queue shows a notice instead of a failure.
 
 This supersedes [ADR 0001](./0001-use-herdr-tabs-for-tool-switching.md), [ADR 0002](./0002-support-the-herdr-app.md), [ADR 0003](./0003-select-the-herdr-app-before-herdr.md), and [ADR 0004](./0004-drive-horde-by-its-new-name.md).
+
+Superseded in part by [ADR 0006](./0006-open-tabs-through-terminal-labels.md): `review` now opens, names, and focuses tabs through terminal labels, and no longer edits the layout document or calls `horde`.
