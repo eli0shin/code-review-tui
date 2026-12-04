@@ -1,26 +1,9 @@
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { access } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { setTimeout as sleep } from 'node:timers/promises';
 import type { PullRequestSummary } from '../domain/pull-request.ts';
-import {
-  type Core,
-  connectCore,
-  CoreError,
-  freshId,
-  isRecord,
-  killTerminal,
-  parseJson,
-  placeTerminal,
-  spaceShowing,
-  terminalEnded,
-} from './herdr-core.ts';
-import type {
-  Herdr,
-  HerdrFailure,
-  HerdrOperation,
-  HerdrResult,
-} from './types.ts';
+import type { Herdr, HerdrFailure, HerdrResult } from './types.ts';
 
 type AdapterOptions = {
   readonly reviewCommand: string;
@@ -45,14 +28,10 @@ type ProcessOutput = {
 
 type Failed = { readonly ok: false; readonly failure: HerdrFailure };
 
-// How long focus waits for Horde to mirror the new tab, so it lands on the
-// tab rather than a peek.
-const HORDE_TAB_TIMEOUT_MS = 5000;
-const HORDE_TAB_POLL_MS = 50;
-
-// herdr-core runs the terminals and keeps the layout; Horde, the window,
-// mirrors it. `review` starts each tab's terminal with `hc run`, places it in
-// herdr-core's layout document, and asks Horde only to focus it.
+// herdr-core runs the terminals, and Horde, the window, shows them. `review`
+// starts each tab's terminal with `hc run` and labels that tell Horde where
+// to place it, what to name its tab, and which windows focus it. It never talks to a window, so it works the same whichever
+// machine runs it and whichever window shows it.
 export function createHerdrCliAdapter(options: AdapterOptions): Herdr {
   const herdrEnvironment = options.herdrEnvironment ?? process.env;
   const reviewQueueTerminal = herdrEnvironment.HC_TERMINAL_ID?.trim();
@@ -86,8 +65,8 @@ export function createHerdrCliAdapter(options: AdapterOptions): Herdr {
 }
 
 // The tab runs `review`'s environment and the launched command through
-// `/usr/bin/env` and `/bin/sh`, then puts focus back on the Review Queue. Its
-// terminal ends with the program, and Horde then removes its pane and tab.
+// `/usr/bin/env` and `/bin/sh`. Its terminal ends with the program, and Horde
+// then removes its pane and tab and goes back to the tab that opened it.
 async function openTab(
   options: AdapterOptions,
   herdrEnvironment: Readonly<NodeJS.ProcessEnv>,
@@ -100,192 +79,83 @@ async function openTab(
     !(await isInsideRepository(options.workingDirectory))
   ) {
     return failed(
-      'createTab',
       'lumen diff requires review to start inside a Git or Jujutsu repository.'
     );
   }
 
-  const core = connectCore(herdrEnvironment);
-  try {
-    let space: string | undefined;
-    try {
-      space = await spaceShowing(core, reviewQueueTerminal);
-    } catch (error) {
-      return coreFailed('createTab', error);
-    }
-    if (space === undefined) {
-      return failed(
-        'createTab',
-        'Horde does not show this terminal. Run review in a Horde tab on this computer.'
-      );
-    }
+  const space = await reviewQueueSpace(herdrEnvironment, reviewQueueTerminal);
+  if (!space.ok) return space;
 
-    // herdr-core gives each terminal its own HC_* identity.
-    const environment = Object.entries(
-      childEnvironment(options.environment, action, pullRequest)
-    ).filter(([name]) => !name.startsWith('HC_'));
-    const cleanup = `horde do agent.focus ${shellQuote(JSON.stringify({ terminal: reviewQueueTerminal }))}`;
-    const tab = freshId('tb');
-    const tabName = tabLabel(action, pullRequest);
-    const run = await runProgram(
-      'hc',
-      [
-        'run',
-        '--bg',
-        '--keep',
-        '--no-parent',
-        '--json',
-        '--cwd',
-        options.workingDirectory,
-        '--label',
-        `herdr.space=${space}`,
-        '--label',
-        `herdr.tab=${tab}`,
-        '--',
-        '/usr/bin/env',
-        ...environment.map(([name, value]) => `${name}=${value}`),
-        '/bin/sh',
-        '-c',
-        tabScript(action, pullRequest, cleanup),
-      ],
-      herdrEnvironment,
-      'createTab'
-    );
-    if (!run.ok) return run;
-    const terminal = parseStartedTerminal(run.value);
-    if (!terminal.ok) return terminal;
-
-    try {
-      await placeTerminal(core, {
-        terminal: terminal.value,
-        space,
-        tab,
-        tabName,
-        folder: options.workingDirectory,
-      });
-    } catch (error) {
-      // Don't leave a command running where nothing shows it.
-      await killTerminal(core, terminal.value).catch(() => undefined);
-      return coreFailed('placeTab', error);
-    }
-
-    const notice = await focusTab(herdrEnvironment, core, tab, terminal.value);
-    return notice === undefined
-      ? { ok: true }
-      : { ok: true, notice: `Opened ${tabName}, but ${notice}` };
-  } finally {
-    core.close();
-  }
+  // herdr-core gives each terminal its own HC_* identity.
+  const environment = Object.entries(
+    childEnvironment(options.environment, action, pullRequest)
+  ).filter(([name]) => !name.startsWith('HC_'));
+  const run = await runHc(
+    [
+      'run',
+      '--bg',
+      '--keep',
+      '--no-parent',
+      '--json',
+      '--cwd',
+      options.workingDirectory,
+      '--label',
+      `herdr.space=${space.value}`,
+      '--label',
+      `herdr.tab=${freshTabId()}`,
+      '--label',
+      `herdr.tab_name=${tabLabel(action, pullRequest)}`,
+      // Horde focuses the new tab only in a window that is showing the
+      // Review Queue Tab when the terminal lands.
+      '--label',
+      `herdr.focus_from=${reviewQueueTerminal}`,
+      '--',
+      '/usr/bin/env',
+      ...environment.map(([name, value]) => `${name}=${value}`),
+      '/bin/sh',
+      '-c',
+      tabScript(action, pullRequest),
+    ],
+    herdrEnvironment
+  );
+  return run.ok ? { ok: true } : run;
 }
 
-// Focus lives only in the window, so it goes through Horde's CLI and fails
-// softly: the reason it could not focus, or nothing.
-async function focusTab(
+// The space Horde placed the Review Queue's terminal in, from its
+// `herdr.space` label.
+async function reviewQueueSpace(
   herdrEnvironment: Readonly<NodeJS.ProcessEnv>,
-  core: Core,
-  tab: string,
-  terminal: string
-): Promise<string | undefined> {
-  const deadline = Date.now() + HORDE_TAB_TIMEOUT_MS;
-  for (;;) {
-    const listed = await runProgram(
-      'horde',
-      ['ls'],
-      herdrEnvironment,
-      'focusTab'
-    );
-    if (!listed.ok) return focusFailure(listed.failure);
-    if (hordeShows(listed.value, tab, terminal)) break;
-    // A command that returns at once can end before Horde shows it; it still
-    // ran, and there is nothing left to focus.
-    if (await terminalEnded(core, terminal)) return undefined;
-    if (Date.now() >= deadline) break;
-    await sleep(HORDE_TAB_POLL_MS);
-  }
-  const focus = await runProgram(
-    'horde',
-    ['do', 'agent.focus', JSON.stringify({ terminal })],
-    herdrEnvironment,
-    'focusTab'
+  reviewQueueTerminal: string
+): Promise<{ readonly ok: true; readonly value: string } | Failed> {
+  const shown = await runHc(
+    ['get', '--json', reviewQueueTerminal],
+    herdrEnvironment
   );
-  if (focus.ok || (await terminalEnded(core, terminal))) return undefined;
-  return focusFailure(focus.failure);
-}
-
-function focusFailure(failure: HerdrFailure): string {
-  const output = (failure.stderr || failure.message).trim();
-  // `horde do` reports `{"error": …}` as pretty JSON; the CLI's own messages,
-  // such as when no window is open, are plain text.
-  const parsed = parseJson(output);
-  const reply = parsed.ok ? parsed.value : undefined;
-  const detail =
-    isRecord(reply) && typeof reply.error === 'string'
-      ? reply.error
-      : output.split('\n')[0];
-  return `Horde could not focus it${detail ? `: ${detail}` : '.'}`;
-}
-
-function hordeShows(
-  output: ProcessOutput,
-  tab: string,
-  terminal: string
-): boolean {
-  const parsed = parseJson(output.stdout);
-  const listing = parsed.ok ? parsed.value : undefined;
-  const spaces =
-    isRecord(listing) && Array.isArray(listing.spaces) ? listing.spaces : [];
-  return spaces.some(
-    (space) =>
-      isRecord(space) &&
-      !space.machine &&
-      Array.isArray(space.tabs) &&
-      space.tabs.some(
-        (candidate) =>
-          isRecord(candidate) &&
-          candidate.id === tab &&
-          Array.isArray(candidate.terminals) &&
-          candidate.terminals.some(
-            (shown) => isRecord(shown) && shown.terminal === terminal
-          )
-      )
-  );
-}
-
-function parseStartedTerminal(
-  output: ProcessOutput
-): { readonly ok: true; readonly value: string } | Failed {
-  const parsed = parseJson(output.stdout);
+  if (!shown.ok) return shown;
+  const parsed = parseJson(shown.value.stdout);
   if (!parsed.ok) {
     return failed(
-      'createTab',
       `herdr-core CLI returned malformed JSON: ${parsed.error}`,
       undefined,
-      output.stderr
+      shown.value.stderr
     );
   }
-  const record = isRecord(parsed.value) ? parsed.value : {};
-  const address =
-    record.address ??
-    (isRecord(record.terminal) ? record.terminal.address : undefined);
-  if (typeof address === 'string' && address) {
-    return { ok: true, value: address };
-  }
+  const labels =
+    isRecord(parsed.value) && isRecord(parsed.value.labels)
+      ? parsed.value.labels
+      : {};
+  const space = labels['herdr.space'];
+  if (typeof space === 'string' && space) return { ok: true, value: space };
   return failed(
-    'createTab',
-    'herdr-core CLI returned incompatible terminal data: address must be a string',
-    undefined,
-    output.stderr
+    'This terminal is not in a Horde space. Run review in a Horde tab.'
   );
 }
 
-async function runProgram(
-  program: 'hc' | 'horde',
+async function runHc(
   arguments_: readonly string[],
-  environment: Readonly<NodeJS.ProcessEnv>,
-  operation: HerdrOperation
+  environment: Readonly<NodeJS.ProcessEnv>
 ): Promise<{ readonly ok: true; readonly value: ProcessOutput } | Failed> {
-  const cli = program === 'hc' ? 'herdr-core CLI' : 'Horde CLI';
-  const subprocess = spawn(program, [...arguments_], {
+  const subprocess = spawn('hc', [...arguments_], {
     env: { ...environment },
     shell: false,
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -314,15 +184,13 @@ async function runProgram(
   });
 
   if (outcome.kind === 'error') {
-    return failed(operation, `${cli} could not start: ${outcome.message}`);
+    return failed(`herdr-core CLI could not start: ${outcome.message}`);
   }
   if (outcome.exitCode !== 0) {
     return failed(
-      operation,
-      `${cli} failed while trying to ${operationDescription(operation)}.`,
+      'herdr-core CLI failed while trying to create a tab.',
       outcome.exitCode ?? -1,
-      // `horde do` reports errors as JSON on stdout.
-      program === 'horde' ? stderr || stdout : stderr
+      stderr
     );
   }
   return { ok: true, value: { stdout, stderr } };
@@ -362,18 +230,12 @@ function tabLabel(action: TabAction, pullRequest: PullRequestSummary): string {
   return `${name} #${pullRequest.number}@${repositoryName}`;
 }
 
-// The POSIX script a tab runs: the launched interaction, then its cleanup.
-function tabScript(
-  action: TabAction,
-  pullRequest: PullRequestSummary,
-  cleanup: string
-): string {
-  if (action.kind === 'command') {
-    return `/bin/sh -c ${shellQuote(action.command)}; ${cleanup}`;
-  }
+// The POSIX script a tab runs.
+function tabScript(action: TabAction, pullRequest: PullRequestSummary): string {
+  if (action.kind === 'command') return action.command;
   const destinationDirectory = `/tmp/review/lumen/${pullRequest.repository}`;
   const destination = `${destinationDirectory}/${pullRequest.number}.txt`;
-  return `if comments=$(mktemp); then if lumen diff ${shellQuote(pullRequest.url)} >"$comments" && [ -s "$comments" ]; then mkdir -p ${shellQuote(destinationDirectory)} && mv "$comments" ${shellQuote(destination)} || rm -f "$comments"; else rm -f "$comments"; fi; fi; ${cleanup}`;
+  return `if comments=$(mktemp); then if lumen diff ${shellQuote(pullRequest.url)} >"$comments" && [ -s "$comments" ]; then mkdir -p ${shellQuote(destinationDirectory)} && mv "$comments" ${shellQuote(destination)} || rm -f "$comments"; else rm -f "$comments"; fi; fi`;
 }
 
 function shellQuote(value: string): string {
@@ -397,43 +259,37 @@ async function isInsideRepository(start: string): Promise<boolean> {
   }
 }
 
-function operationDescription(operation: HerdrOperation): string {
-  switch (operation) {
-    case 'createTab':
-      return 'create a tab';
-    case 'placeTab':
-      return 'place the tab in the layout';
-    case 'focusTab':
-      return 'focus the tab';
-  }
-}
-
-function coreFailed(operation: HerdrOperation, error: unknown): Failed {
-  return failed(
-    operation,
-    `herdr-core failed while trying to ${operationDescription(operation)}.`,
-    undefined,
-    error instanceof CoreError
-      ? `${error.message} (${error.kind})`
-      : describeError(error)
-  );
-}
-
-function failed(
-  operation: HerdrOperation,
-  message: string,
-  exitCode?: number,
-  stderr?: string
-): Failed {
+function failed(message: string, exitCode?: number, stderr?: string): Failed {
   return {
     ok: false,
     failure: {
-      operation,
+      operation: 'createTab',
       message,
       ...(exitCode === undefined ? {} : { exitCode }),
       ...(stderr === undefined ? {} : { stderr }),
     },
   };
+}
+
+// A tab ID as Horde makes them: `tb` and 32 hexadecimal digits.
+function freshTabId(): string {
+  return `tb${randomUUID().replaceAll('-', '')}`;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function parseJson(
+  text: string
+):
+  | { readonly ok: true; readonly value: unknown }
+  | { readonly ok: false; readonly error: string } {
+  try {
+    return { ok: true, value: JSON.parse(text) };
+  } catch (error) {
+    return { ok: false, error: describeError(error) };
+  }
 }
 
 function describeError(error: unknown): string {

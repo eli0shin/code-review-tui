@@ -120,10 +120,8 @@ export function useQueueFeedback({
     open: () => Promise<HerdrResult>
   ): Promise<void> {
     setHerdrActionFailure(undefined);
-    setNotice(undefined);
     const result = await open();
     if (!result.ok) setHerdrActionFailure({ action, failure: result.failure });
-    else if (result.notice !== undefined) setNotice({ message: result.notice });
   }
 
   function openDiff(pullRequest: PullRequestSummary): void {
