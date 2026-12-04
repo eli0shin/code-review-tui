@@ -1,5 +1,11 @@
 # code-review-tui
 
+## 0.19.0
+
+### Minor Changes
+
+- [#107](https://github.com/eli0shin/code-review-tui/pull/107) [`db83261`](https://github.com/eli0shin/code-review-tui/commit/db83261fafc34560881844eb4449b2a254b7170f) Thanks [@eli0shin](https://github.com/eli0shin)! - Open Diff and Review Command tabs through terminal labels instead of the `horde` CLI, so `review` works from any machine and in whichever Horde window shows it. `review` reads its space from its terminal's `herdr.space` label with `hc get`, and starts each tab with `hc run` labeled `herdr.tab_name` and `herdr.focus_from`: Horde names the tab, focuses it only in a window showing the Review Queue, and goes back to the Review Queue when it closes. `review` no longer edits herdr-core's layout document or calls `horde ls` and `horde do`, and needs a Horde release that reads these labels.
+
 ## 0.18.0
 
 ### Minor Changes
