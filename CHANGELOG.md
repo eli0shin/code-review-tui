@@ -1,5 +1,11 @@
 # code-review-tui
 
+## 0.19.1
+
+### Patch Changes
+
+- [#109](https://github.com/eli0shin/code-review-tui/pull/109) [`8c55fa3`](https://github.com/eli0shin/code-review-tui/commit/8c55fa3dae02111b93daf665d1ac1a9bdc3f3413) Thanks [@eli0shin](https://github.com/eli0shin)! - Refresh both lists, not only the one shown. My PRs and the Review Queue each load their first page on launch and refresh on the configured interval and on `r`, so `m` switches to an up-to-date list without waiting for it to load.
+
 ## 0.19.0
 
 ### Minor Changes
