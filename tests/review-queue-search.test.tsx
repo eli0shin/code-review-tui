@@ -9,7 +9,9 @@ import { ReviewQueuePage } from '../src/app.tsx';
 import { loadReviewConfiguration } from '../src/configuration/index.ts';
 import { createGitHubCliAdapter } from '../src/github/cli-adapter.ts';
 import type { CurrentRepositoryResult } from '../src/github/current-repository.ts';
+import type { PullRequestList } from '../src/github/types.ts';
 import type { Herdr } from '../src/tools/types.ts';
+import { trackIntervals } from './refresh-intervals.ts';
 
 notifyManager.setScheduler(queueMicrotask);
 notifyManager.setNotifyFunction(act);
@@ -164,7 +166,18 @@ async function renderQueue(
   return { view, onQuit, loadReviewQueue };
 }
 
-async function searches(): Promise<string[][]> {
+// The list a recorded search belongs to. Both lists load, whichever is shown.
+function searchList(text: string): PullRequestList {
+  return text.includes('author:@me') ? 'authored' : 'reviewQueue';
+}
+
+async function searches(list: PullRequestList): Promise<string[][]> {
+  return (await allSearches()).filter(
+    (search) => searchList(search.join(' ')) === list
+  );
+}
+
+async function allSearches(): Promise<string[][]> {
   return (await Bun.file(join(directory, 'searches.jsonl')).text())
     .trim()
     .split('\n')
@@ -204,8 +217,10 @@ async function calls(): Promise<string[][]> {
     });
 }
 
-async function pageRequests() {
-  return (await calls()).filter((argv) => argv[0] === 'search');
+async function pageRequests(list: PullRequestList) {
+  return (await calls()).filter(
+    (argv) => argv[0] === 'search' && searchList(argv[1] ?? '') === list
+  );
 }
 
 function optionOf(argv: readonly string[] | undefined, name: string) {
@@ -237,14 +252,14 @@ test('repo scope is shared by both lists and refreshes, separate from edits, and
     ok: true as const,
     repository: { nameWithOwner: 'acme/widgets', hostname: 'github.com' },
   }));
-  const intervalSpy = jest.spyOn(globalThis, 'setInterval');
+  const intervals = trackIntervals();
   const { view } = await renderQueue(loadCurrentRepository);
   await view.waitForFrame((frame) => frame.includes('Configured PR'));
   expect(loadCurrentRepository).not.toHaveBeenCalled();
   expect(view.captureCharFrame()).toContain('All repositories');
   await act(async () => view.mockInput.pressKey('l'));
   await view.waitForFrame((frame) => frame.includes('Scoped Configured PR'));
-  expect((await searches()).at(-1)).toEqual([
+  expect((await searches('reviewQueue')).at(-1)).toEqual([
     'is:pr',
     'review-requested:@me',
     'state:open',
@@ -260,35 +275,27 @@ test('repo scope is shared by both lists and refreshes, separate from edits, and
   await replaceQuery(view, editedSearch);
   await act(view.mockInput.pressEnter);
   await view.waitForFrame((frame) => frame.includes('Scoped Draft PR'));
-  expect((await searches()).at(-1)).toEqual([
+  expect((await searches('reviewQueue')).at(-1)).toEqual([
     ...editedArguments,
     'repo:acme/widgets',
   ]);
 
   await act(async () => view.mockInput.pressKey('r'));
   await finishRefresh(view);
-  expect((await searches()).at(-1)).toEqual([
+  expect((await searches('reviewQueue')).at(-1)).toEqual([
     ...editedArguments,
     'repo:acme/widgets',
   ]);
-  const intervalCallback = intervalSpy.mock.calls.findLast(
-    ([, delay]) => delay === 5 * 60_000
-  )?.[0];
-  if (typeof intervalCallback !== 'function')
-    throw new Error('Missing polling callback');
-  await act(async () => {
-    intervalCallback();
-    await Promise.resolve();
-  });
+  await intervals.runRefreshes(5 * 60_000);
   await finishRefresh(view);
-  expect((await searches()).at(-1)).toEqual([
+  expect((await searches('reviewQueue')).at(-1)).toEqual([
     ...editedArguments,
     'repo:acme/widgets',
   ]);
 
   await act(async () => view.mockInput.pressKey('m'));
   await view.waitForFrame((frame) => frame.includes('Scoped Authored PR'));
-  expect((await searches()).at(-1)).toEqual([
+  expect((await searches('authored')).at(-1)).toEqual([
     'is:pr',
     'author:@me',
     'state:open',
@@ -298,14 +305,14 @@ test('repo scope is shared by both lists and refreshes, separate from edits, and
   await finishRefresh(view);
   expect(view.captureCharFrame()).toContain('All repositories');
   expect(view.captureCharFrame()).not.toContain('Scoped Authored PR');
-  expect((await searches()).at(-1)).toEqual([
+  expect((await searches('authored')).at(-1)).toEqual([
     'is:pr',
     'author:@me',
     'state:open',
   ]);
   await act(async () => view.mockInput.pressKey('m'));
   await finishRefresh(view);
-  expect((await searches()).at(-1)).toEqual(editedArguments);
+  expect((await searches('reviewQueue')).at(-1)).toEqual(editedArguments);
   await act(async () => view.mockInput.pressKey('/'));
   const editor = await view.waitForFrame((frame) =>
     frame.includes('Review Queue query')
@@ -324,7 +331,9 @@ test('repo scope is shared by both lists and refreshes, separate from edits, and
   const restarted = await renderQueue(loadCurrentRepository);
   await restarted.view.waitForFrame((frame) => frame.includes('Configured PR'));
   expect(restarted.view.captureCharFrame()).toContain('All repositories');
-  expect((await searches()).at(-1)).not.toContain('repo:acme/widgets');
+  expect((await searches('reviewQueue')).at(-1)).not.toContain(
+    'repo:acme/widgets'
+  );
   expect(await file.text()).toBe(originalConfig);
 });
 
@@ -350,7 +359,7 @@ test('a configured repository search replaces the query while scoped, and each s
   const loadCurrentRepository = jest.fn(() => resolution.promise);
   const { view } = await renderQueue(loadCurrentRepository);
   await view.waitForFrame((frame) => frame.includes('Configured PR'));
-  expect((await searches()).at(-1)).toEqual([
+  expect((await searches('reviewQueue')).at(-1)).toEqual([
     'is:pr',
     'review-requested:@me',
     'state:open',
@@ -366,7 +375,7 @@ test('a configured repository search replaces the query while scoped, and each s
     repository: { nameWithOwner: 'acme/widgets', hostname: 'github.com' },
   });
   await view.waitForFrame((frame) => frame.includes('Scoped Configured PR'));
-  expect((await searches()).at(-1)).toEqual([
+  expect((await searches('reviewQueue')).at(-1)).toEqual([
     ...repositoryArguments,
     'repo:acme/widgets',
   ]);
@@ -378,7 +387,7 @@ test('a configured repository search replaces the query while scoped, and each s
   await replaceQuery(view, editedSearch);
   await act(view.mockInput.pressEnter);
   await view.waitForFrame((frame) => frame.includes('Scoped Draft PR'));
-  expect((await searches()).at(-1)).toEqual([
+  expect((await searches('reviewQueue')).at(-1)).toEqual([
     ...editedArguments,
     'repo:acme/widgets',
   ]);
@@ -386,7 +395,7 @@ test('a configured repository search replaces the query while scoped, and each s
   await act(async () => view.mockInput.pressKey('l'));
   await finishRefresh(view);
   expect(view.captureCharFrame()).toContain('All repositories');
-  expect((await searches()).at(-1)).toEqual([
+  expect((await searches('reviewQueue')).at(-1)).toEqual([
     'is:pr',
     'review-requested:@me',
     'state:open',
@@ -404,7 +413,7 @@ test('a configured repository search replaces the query while scoped, and each s
   await act(async () => view.mockInput.pressKey('l'));
   await view.waitForFrame((frame) => frame.includes('Scoped Draft PR'));
   await finishRefresh(view);
-  expect((await searches()).at(-1)).toEqual([
+  expect((await searches('reviewQueue')).at(-1)).toEqual([
     ...editedArguments,
     'repo:acme/widgets',
   ]);
@@ -445,7 +454,9 @@ test('the repository filter lists every page of the search, checks repositories,
       async (frame) =>
         frame.includes(' open ') &&
         !frame.includes('refreshing…') &&
-        JSON.stringify((await searches()).at(-1)) === JSON.stringify(expected)
+        JSON.stringify(
+          (await searches(searchList(expected.join(' ')))).at(-1)
+        ) === JSON.stringify(expected)
     );
   };
   const list = await view.waitForFrame((frame) =>
@@ -554,13 +565,14 @@ test('scope supports remapping and empty lists, while resolution failure leaves 
   await act(async () => view.mockInput.pressKey('w'));
   await view.waitForFrame((frame) => frame.includes('No GitHub remote'));
   expect(view.captureCharFrame()).not.toContain('All repositories');
-  expect(await searches()).toHaveLength(1);
+  expect(await searches('reviewQueue')).toHaveLength(1);
   await act(async () => view.mockInput.pressKey('w'));
   await view.waitForFrame(
     async (frame) =>
-      frame.includes('No reviews waiting') && (await searches()).length === 2
+      frame.includes('No reviews waiting') &&
+      (await searches('reviewQueue')).length === 2
   );
-  expect((await searches()).at(-1)).toEqual([
+  expect((await searches('reviewQueue')).at(-1)).toEqual([
     'is:pr',
     'empty:test',
     'repo:acme/widgets',
@@ -603,7 +615,7 @@ test('scoping aborts an obsolete unscoped fetch and editors own the l key', asyn
   await act(async () => view.mockInput.pressKey('l'));
   await view.waitForFrame((frame) => frame.includes('Scoped Configured PR'));
   expect(oldSignal.aborted).toBe(true);
-  expect((await searches()).at(-1)).toEqual([
+  expect((await searches('reviewQueue')).at(-1)).toEqual([
     'is:pr',
     'slow:test',
     'repo:acme/widgets',
@@ -613,7 +625,7 @@ test('scoping aborts an obsolete unscoped fetch and editors own the l key', asyn
 test('edits the real gh query for this session, refreshes with it, preserves it across My PRs, and never saves it', async () => {
   const file = Bun.file(join(directory, 'review', 'config.json'));
   const originalConfig = await file.text();
-  const intervalSpy = jest.spyOn(globalThis, 'setInterval');
+  const intervals = trackIntervals();
   const { view, onQuit } = await renderQueue();
   await view.waitForFrame((frame) => frame.includes('Configured PR'));
   await act(async () => view.mockInput.pressKey('/'));
@@ -623,29 +635,21 @@ test('edits the real gh query for this session, refreshes with it, preserves it 
   expect(editor).toContain(configuredSearch);
   await replaceQuery(view, editedSearch);
   expect(onQuit).not.toHaveBeenCalled();
-  expect(await searches()).toHaveLength(1);
+  expect(await searches('reviewQueue')).toHaveLength(1);
   await act(view.mockInput.pressEnter);
   const edited = await view.waitForFrame((frame) => frame.includes('Draft PR'));
   expect(edited).not.toContain('Review Queue query');
   expect(edited).not.toContain('Configured PR');
-  expect((await searches()).at(-1)).toEqual(editedArguments);
+  expect((await searches('reviewQueue')).at(-1)).toEqual(editedArguments);
 
   await act(async () => view.mockInput.pressKey('r'));
   await finishRefresh(view);
-  expect(await searches()).toHaveLength(3);
-  expect((await searches()).at(-1)).toEqual(editedArguments);
-  const intervalCallback = intervalSpy.mock.calls.findLast(
-    ([, delay]) => delay === 5 * 60_000
-  )?.[0];
-  if (typeof intervalCallback !== 'function')
-    throw new Error('Missing polling callback');
-  await act(async () => {
-    intervalCallback();
-    await Promise.resolve();
-  });
+  expect(await searches('reviewQueue')).toHaveLength(3);
+  expect((await searches('reviewQueue')).at(-1)).toEqual(editedArguments);
+  await intervals.runRefreshes(5 * 60_000);
   await finishRefresh(view);
-  expect(await searches()).toHaveLength(4);
-  expect((await searches()).at(-1)).toEqual(editedArguments);
+  expect(await searches('reviewQueue')).toHaveLength(4);
+  expect((await searches('reviewQueue')).at(-1)).toEqual(editedArguments);
 
   await act(async () => view.mockInput.pressKey('/'));
   const reopened = await view.waitForFrame((frame) =>
@@ -654,11 +658,11 @@ test('edits the real gh query for this session, refreshes with it, preserves it 
   expect(reopened).toContain(editedSearch);
   await act(view.mockInput.pressEnter);
   await finishRefresh(view);
-  expect(await searches()).toHaveLength(5);
+  expect(await searches('reviewQueue')).toHaveLength(5);
 
   await act(async () => view.mockInput.pressKey('m'));
   await view.waitForFrame((frame) => frame.includes('Authored PR'));
-  expect((await searches()).at(-1)).toEqual([
+  expect((await searches('authored')).at(-1)).toEqual([
     'is:pr',
     'author:@me',
     'state:open',
@@ -667,14 +671,14 @@ test('edits the real gh query for this session, refreshes with it, preserves it 
   expect(view.captureCharFrame()).not.toContain('Review Queue query');
   await act(async () => view.mockInput.pressKey('r'));
   await finishRefresh(view);
-  expect((await searches()).at(-1)).toEqual([
+  expect((await searches('authored')).at(-1)).toEqual([
     'is:pr',
     'author:@me',
     'state:open',
   ]);
   await act(async () => view.mockInput.pressKey('m'));
   await finishRefresh(view);
-  expect((await searches()).at(-1)).toEqual(editedArguments);
+  expect((await searches('reviewQueue')).at(-1)).toEqual(editedArguments);
   await act(async () => view.mockInput.pressKey('/'));
   const preserved = await view.waitForFrame((frame) =>
     frame.includes('Review Queue query')
@@ -690,7 +694,7 @@ test('edits the real gh query for this session, refreshes with it, preserves it 
   });
   const restarted = await renderQueue();
   await restarted.view.waitForFrame((frame) => frame.includes('Configured PR'));
-  expect((await searches()).at(-1)).toEqual([
+  expect((await searches('reviewQueue')).at(-1)).toEqual([
     'is:pr',
     'review-requested:@me',
     'state:open',
@@ -717,7 +721,7 @@ test('Escape discards edits and invalid tokenization keeps the modal open withou
   await replaceQuery(view, editedSearch);
   await act(view.mockInput.pressEscape);
   await view.waitForFrame((frame) => !frame.includes('Review Queue query'));
-  expect(await searches()).toHaveLength(1);
+  expect(await searches('reviewQueue')).toHaveLength(1);
   expect(onQuit).not.toHaveBeenCalled();
   await act(async () => view.mockInput.pressKey('/'));
   const reopened = await view.waitForFrame((frame) =>
@@ -752,8 +756,10 @@ test('supports a remapped editor key, multiline queries, and an empty Review Que
       !frame.includes('Review Queue query') &&
       frame.includes('No reviews waiting')
   );
-  await view.waitForFrame(async () => (await searches()).length === 2);
-  expect((await searches()).at(-1)).toEqual([
+  await view.waitForFrame(
+    async () => (await searches('reviewQueue')).length === 2
+  );
+  expect((await searches('reviewQueue')).at(-1)).toEqual([
     'is:pr',
     'state:open',
     'empty:test',
@@ -785,7 +791,7 @@ test('changing the query aborts an obsolete fetch and cannot display its results
     frame.includes('Draft PR')
   );
   expect(updated).not.toContain('Configured PR');
-  expect((await searches()).at(-1)).toEqual(editedArguments);
+  expect((await searches('reviewQueue')).at(-1)).toEqual(editedArguments);
 });
 
 test('pages fetch only their own rows, with their stats, reset the Cursor, and manual refresh restarts fresh', async () => {
@@ -793,18 +799,20 @@ test('pages fetch only their own rows, with their stats, reset the Cursor, and m
   const { view, loadReviewQueue } = await renderQueue();
   await view.waitForFrame((frame) => frame.includes('Page 1 PR 2'));
   expect(view.captureCharFrame()).toContain('Page 1 · p previous · n next');
-  expect(await pageRequests()).toHaveLength(1);
-  expect(optionOf((await pageRequests())[0], '--size')).toBe('2');
+  expect(await pageRequests('reviewQueue')).toHaveLength(1);
+  expect(optionOf((await pageRequests('reviewQueue'))[0], '--size')).toBe('2');
   // Rows arrive with their stats: no read per row.
   expect((await calls()).filter((argv) => argv[0] === 'pr')).toHaveLength(0);
   await act(async () => view.mockInput.pressKey('p'));
-  expect(await pageRequests()).toHaveLength(1);
+  expect(await pageRequests('reviewQueue')).toHaveLength(1);
   await act(async () => view.mockInput.pressKey('j'));
   await act(async () => view.mockInput.pressKey('n'));
   await view.waitForFrame((frame) => frame.includes('Page 2 PR 2'));
   expect(view.captureCharFrame()).toContain('Page 2 · p previous · last page');
-  expect(await pageRequests()).toHaveLength(2);
-  expect(optionOf((await pageRequests())[1], '--after')).toBe('page-one-end');
+  expect(await pageRequests('reviewQueue')).toHaveLength(2);
+  expect(optionOf((await pageRequests('reviewQueue'))[1], '--after')).toBe(
+    'page-one-end'
+  );
   // Stack layers pulled onto page 1 must not repeat on page 2.
   expect(loadReviewQueue.mock.calls.at(-1)?.[4]).toEqual({
     size: 2,
@@ -826,47 +834,45 @@ test('pages fetch only their own rows, with their stats, reset the Cursor, and m
     '--web',
   ]);
   await act(async () => view.mockInput.pressKey('n'));
-  expect(await pageRequests()).toHaveLength(2);
+  expect(await pageRequests('reviewQueue')).toHaveLength(2);
   await act(async () => view.mockInput.pressKey('p'));
   await view.waitForFrame(
     (frame) => frame.includes('Page 1 PR 1') && !frame.includes('refreshing…')
   );
-  expect((await pageRequests()).at(-1)?.includes('--after')).toBe(false);
+  expect((await pageRequests('reviewQueue')).at(-1)?.includes('--after')).toBe(
+    false
+  );
   await act(async () => view.mockInput.pressKey('n'));
   await view.waitForFrame(
     (frame) => frame.includes('Page 2 PR 1') && !frame.includes('refreshing…')
   );
-  expect(optionOf((await pageRequests()).at(-1), '--max-age')).toBeUndefined();
+  expect(
+    optionOf((await pageRequests('reviewQueue')).at(-1), '--max-age')
+  ).toBeUndefined();
   await act(async () => view.mockInput.pressKey('r'));
   await view.waitForFrame(
     (frame) => frame.includes('Page 1 PR 1') && !frame.includes('refreshing…')
   );
-  expect((await pageRequests()).at(-1)?.includes('--after')).toBe(false);
+  expect((await pageRequests('reviewQueue')).at(-1)?.includes('--after')).toBe(
+    false
+  );
   // An explicit refresh reads past the shared cache.
-  expect(optionOf((await pageRequests()).at(-1), '--max-age')).toBe('0');
+  expect(
+    optionOf((await pageRequests('reviewQueue')).at(-1), '--max-age')
+  ).toBe('0');
 });
 
 test('automatic refresh reuses the page start, retains failures, and returns empty pages to page 1', async () => {
   await configurePages();
-  const intervalSpy = jest.spyOn(globalThis, 'setInterval');
+  const intervals = trackIntervals();
   const { view } = await renderQueue();
   await view.waitForFrame((frame) => frame.includes('Page 1 PR 1'));
   await act(async () => view.mockInput.pressKey('n'));
   await view.waitForFrame((frame) => frame.includes('Page 2 PR 1'));
-  const poll = async () => {
-    const callback = intervalSpy.mock.calls.findLast(
-      ([, delay]) => delay === 5 * 60_000
-    )?.[0];
-    if (typeof callback !== 'function')
-      throw new Error('Missing polling callback');
-    await act(async () => {
-      callback();
-      await Promise.resolve();
-    });
-  };
+  const poll = () => intervals.runRefreshes(5 * 60_000);
   await poll();
   await finishRefresh(view);
-  expect(optionOf((await pageRequests()).at(-1), '--after')).toBe(
+  expect(optionOf((await pageRequests('reviewQueue')).at(-1), '--after')).toBe(
     'page-one-end'
   );
   await Bun.write(join(directory, 'mode'), 'error');
@@ -878,21 +884,23 @@ test('automatic refresh reuses the page start, retains failures, and returns emp
   await view.waitForFrame(
     (frame) => frame.includes('Page 1 PR 1') && !frame.includes('refreshing…')
   );
-  const requests = await pageRequests();
+  const requests = await pageRequests('reviewQueue');
   expect(optionOf(requests.at(-2), '--after')).toBe('page-one-end');
   expect(requests.at(-1)?.includes('--after')).toBe(false);
   await poll();
   await finishRefresh(view);
-  expect((await pageRequests()).at(-1)?.includes('--after')).toBe(false);
+  expect((await pageRequests('reviewQueue')).at(-1)?.includes('--after')).toBe(
+    false
+  );
   // An empty page is cached. It must be re-fetched if rows later return.
   await Bun.write(join(directory, 'mode'), '');
-  const beforeRevisit = (await pageRequests()).length;
+  const beforeRevisit = (await pageRequests('reviewQueue')).length;
   await act(async () => view.mockInput.pressKey('n'));
   await view.waitForFrame(
     (frame) => frame.includes('Page 2 PR 1') && !frame.includes('refreshing…')
   );
-  expect(await pageRequests()).toHaveLength(beforeRevisit + 1);
-  expect(optionOf((await pageRequests()).at(-1), '--after')).toBe(
+  expect(await pageRequests('reviewQueue')).toHaveLength(beforeRevisit + 1);
+  expect(optionOf((await pageRequests('reviewQueue')).at(-1), '--after')).toBe(
     'page-one-end'
   );
 });
@@ -914,7 +922,9 @@ test('query, scope, and list changes reset pagination, including applying an unc
     await view.waitForFrame(
       (frame) => frame.includes('Page 1 PR 1') && !frame.includes('refreshing…')
     );
-    expect((await pageRequests()).at(-1)?.includes('--after')).toBe(false);
+    expect(
+      (await pageRequests('reviewQueue')).at(-1)?.includes('--after')
+    ).toBe(false);
   };
   await next();
   await act(async () => view.mockInput.pressKey('/'));
@@ -924,11 +934,13 @@ test('query, scope, and list changes reset pagination, including applying an unc
   await next();
   await act(async () => view.mockInput.pressKey('l'));
   await first();
-  expect((await searches()).at(-1)).toContain('repo:acme/widgets');
+  expect((await searches('reviewQueue')).at(-1)).toContain('repo:acme/widgets');
   await next();
   await act(async () => view.mockInput.pressKey('m'));
   await view.waitForFrame((frame) => frame.includes('Authored PR'));
-  expect((await pageRequests()).at(-1)?.includes('--after')).toBe(false);
+  expect((await pageRequests('authored')).at(-1)?.includes('--after')).toBe(
+    false
+  );
   await act(async () => view.mockInput.pressKey('m'));
   await first();
   await next();
@@ -937,7 +949,9 @@ test('query, scope, and list changes reset pagination, including applying an unc
   await replaceQuery(view, editedSearch);
   await act(view.mockInput.pressEnter);
   await view.waitForFrame((frame) => frame.includes('Draft PR'));
-  expect((await pageRequests()).at(-1)?.includes('--after')).toBe(false);
+  expect((await pageRequests('reviewQueue')).at(-1)?.includes('--after')).toBe(
+    false
+  );
 });
 
 test('scope changes fetch only page 1, including toggles with a cached launch repository', async () => {
@@ -959,7 +973,9 @@ test('scope changes fetch only page 1, including toggles with a cached launch re
     await view.waitForFrame(
       (frame) => frame.includes('Page 1 PR 1') && !frame.includes('refreshing…')
     );
-    const requests = loadReviewQueue.mock.calls.slice(beforeToggle);
+    const requests = loadReviewQueue.mock.calls
+      .slice(beforeToggle)
+      .filter(([, list]) => list === 'reviewQueue');
     expect(requests).toHaveLength(1);
     expect(requests[0]?.[3]).toEqual(
       scoped
@@ -979,7 +995,7 @@ test('remapped page keys work and manual refresh cancels an obsolete page fetch'
   const { view, loadReviewQueue } = await renderQueue();
   await view.waitForFrame((frame) => frame.includes('Page 1 PR 1'));
   await act(async () => view.mockInput.pressKey('n'));
-  expect(await pageRequests()).toHaveLength(1);
+  expect(await pageRequests('reviewQueue')).toHaveLength(1);
   await Bun.write(join(directory, 'mode'), 'slow');
   await act(async () => view.mockInput.pressKey(']'));
   await view.waitForFrame((frame) => frame.includes('Fetching PRs'));
@@ -989,7 +1005,9 @@ test('remapped page keys work and manual refresh cancels an obsolete page fetch'
     (frame) => frame.includes('Page 1 PR 1') && !frame.includes('refreshing…')
   );
   expect(oldSignal?.aborted).toBe(true);
-  expect((await pageRequests()).at(-1)?.includes('--after')).toBe(false);
+  expect((await pageRequests('reviewQueue')).at(-1)?.includes('--after')).toBe(
+    false
+  );
   await Bun.write(join(directory, 'mode'), '');
   await act(async () => view.mockInput.pressKey(']'));
   await view.waitForFrame((frame) => frame.includes('Page 2 PR 1'));
@@ -1022,5 +1040,5 @@ test('a GitHub query error stays active for retry and can be repaired in the edi
   await replaceQuery(view, editedSearch);
   await act(view.mockInput.pressEnter);
   await view.waitForFrame((frame) => frame.includes('Draft PR'));
-  expect((await searches()).at(-1)).toEqual(editedArguments);
+  expect((await searches('reviewQueue')).at(-1)).toEqual(editedArguments);
 });

@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, type UseQueryOptions } from '@tanstack/react-query';
 import { useMemo, useRef, useState } from 'react';
 import { tokenizeSearch } from '../../configuration/index.ts';
 import type { ReviewQueue } from '../../domain/pull-request.ts';
@@ -36,12 +36,15 @@ export function useReviewQueue({
   readonly repository: GitHubRepository | undefined;
 }) {
   const [cursor, setCursor] = useState(0);
-  // Set by an explicit refresh, so its load skips the shared GitHub cache.
-  const freshLoadRef = useRef(false);
+  // The lists an explicit refresh marked, so their next load skips the shared
+  // GitHub cache.
+  const freshLoadsRef = useRef(new Set<PullRequestList>());
   const [pageStarts, setPageStarts] = useState<readonly PageStart[]>([]);
   const pageStart = pageStarts.at(-1);
   const after = pageStart?.after;
   const [list, setList] = useState<PullRequestList>('reviewQueue');
+  const hiddenList: PullRequestList =
+    list === 'reviewQueue' ? 'authored' : 'reviewQueue';
   const listName = list === 'reviewQueue' ? 'Review Queue' : 'My PRs';
   // Each search scope keeps its own session query. Without a configured
   // repository search, repository scope shares the all-repositories query.
@@ -67,32 +70,43 @@ export function useReviewQueue({
   const repositoryFilter = repositoryFilters[list];
   const listSearch = list === 'reviewQueue' ? search : undefined;
 
-  const query = useQuery<PullRequestPage, GitHubFailure>({
-    queryKey: [
-      'reviewQueue',
-      list,
-      listSearch ?? null,
-      repository,
-      repositoryFilter,
-      pageSize,
-      pageStart,
-    ],
-    async queryFn({ signal }) {
-      const fresh = freshLoadRef.current;
-      freshLoadRef.current = false;
-      const result = await github.loadReviewQueue(
-        signal,
-        list,
-        listSearch,
+  function pageQuery(
+    pageList: PullRequestList,
+    start: PageStart | undefined
+  ): UseQueryOptions<PullRequestPage, GitHubFailure> {
+    const pageSearch = pageList === 'reviewQueue' ? search : undefined;
+    const pageFilter = repositoryFilters[pageList];
+    return {
+      queryKey: [
+        'reviewQueue',
+        pageList,
+        pageSearch ?? null,
         repository,
-        { size: pageSize, ...pageStart, ...(fresh ? { fresh } : {}) },
-        repositoryFilter
-      );
-      if (!result.ok) throw result.failure;
-      return result.value;
-    },
-    refetchInterval: refreshIntervalMinutes * 60_000,
-  });
+        pageFilter,
+        pageSize,
+        start,
+      ],
+      async queryFn({ signal }) {
+        const fresh = freshLoadsRef.current.delete(pageList);
+        const result = await github.loadReviewQueue(
+          signal,
+          pageList,
+          pageSearch,
+          repository,
+          { size: pageSize, ...start, ...(fresh ? { fresh } : {}) },
+          pageFilter
+        );
+        if (!result.ok) throw result.failure;
+        return result.value;
+      },
+      refetchInterval: refreshIntervalMinutes * 60_000,
+    };
+  }
+
+  const query = useQuery(pageQuery(list, pageStart));
+  // Switching lists shows the other list's first page, so keep that page
+  // loaded and refreshed while it is hidden.
+  const hiddenQuery = useQuery(pageQuery(hiddenList, undefined));
   const queue = query.data?.queue ?? emptyReviewQueue;
   if (
     query.isSuccess &&
@@ -111,10 +125,11 @@ export function useReviewQueue({
   }
 
   function refreshFromStart(): void {
-    freshLoadRef.current = true;
+    freshLoadsRef.current.add(list).add(hiddenList);
     setCursor(0);
     if (after === undefined) void query.refetch();
     else setPageStarts([]);
+    void hiddenQuery.refetch();
   }
 
   function changePage(direction: 'previous' | 'next'): boolean {
