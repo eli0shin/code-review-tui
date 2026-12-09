@@ -2,7 +2,7 @@
 
 ## Decision
 
-The Review Queue is the last complete, successful result from the configured GitHub search. My PRs is a separate result from `is:pr author:@me state:open`. Only the active list is visible and refreshed. The application does not combine either result with local review status, hidden-item lists, or optimistic changes.
+The Review Queue is the last complete, successful result from the configured GitHub search. My PRs is a separate result from `is:pr author:@me state:open`. Only the active list is visible, but both lists are kept loaded and refreshed: the hidden list's first page loads and refreshes in the background, so switching lists shows current rows without waiting for a load. The application does not combine either result with local review status, hidden-item lists, or optimistic changes.
 
 The Cursor is temporary interface state. It is a numeric position that highlights one visible Review Queue row and has no pull request identity.
 
@@ -14,6 +14,8 @@ Load the Review Queue in these cases only:
 2. when the user requests a refresh with `r` (starting again at page 1);
 3. at the configured `github.refreshIntervalMinutes` (default: 5 minutes) while the page is mounted; and
 4. immediately after a successful Review Submission.
+
+The hidden list's first page loads when the page mounts, when its query or repository scope changes, at the configured interval, and on `r`. It is the page that switching lists shows. A hidden-list failure appears only after switching to that list, like any other failed load.
 
 The [Repository Filter](configuration-contract.md#repository-filter)'s repository list loads separately: when the list, its query, or repository scope changes, and once a minute while the list is shown. Its failures appear only in the panel and do not affect the list.
 
@@ -63,7 +65,7 @@ A submission failure does not refresh or change the Review Queue.
 
 ## Pagination and result limits
 
-Fetch only the current page, bounded by `github.pageSize` (default 25, integer 1–100). Do not prefetch. GitHub returns an opaque end cursor and `hasNextPage`; the interface retains the start cursors of visited pages so `p` can go back without fetching every earlier page. Show the current page number, effective `p` / `n` bindings, and the last-page indicator.
+Fetch only the current page, bounded by `github.pageSize` (default 25, integer 1–100), and the hidden list's first page. Do not prefetch any other page. GitHub returns an opaque end cursor and `hasNextPage`; the interface retains the start cursors of visited pages so `p` can go back without fetching every earlier page. Show the current page number, effective `p` / `n` bindings, and the last-page indicator.
 
 Each visited page start also keeps the URLs shown on earlier pages. A later page omits those pull requests, so a Stack layer pulled onto an earlier page does not repeat. A page can therefore show more or fewer rows than the page size. When every row of a GitHub page was shown earlier, load the following GitHub page in its place, so an empty page still means there are no more results.
 

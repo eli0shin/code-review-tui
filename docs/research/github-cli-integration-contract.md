@@ -96,7 +96,7 @@ Do not parse human-readable output.
 
 The previous `gh search prs --limit 1000` command eagerly traversed REST pages and emitted a flat array with no page metadata. Its limit is a total result cap, not a page size.[^gh-search-prs-source][^gh-searcher-source] It cannot implement bounded navigation without re-fetching earlier results, so paged loading uses GraphQL search through `gh api` instead.
 
-Use GitHub's opaque end cursor only when `hasNextPage` is true. Reject missing or empty next cursors. Keep visited start cursors for previous-page navigation; never prefetch. Automatic refresh reuses the page start and manual refresh omits it. If a later page becomes empty, return to page 1. Only the active page's rows, including its pulled-in Stack layers, are loaded.
+Use GitHub's opaque end cursor only when `hasNextPage` is true. Reject missing or empty next cursors. Keep visited start cursors for previous-page navigation; never prefetch another page of the active list. Automatic refresh reuses the page start and manual refresh omits it. If a later page becomes empty, return to page 1. Only the active page's rows and the hidden list's first page, each including its pulled-in Stack layers, are loaded.
 
 ### Stack layers
 
