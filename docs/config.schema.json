@@ -34,7 +34,7 @@
           "minimum": 1,
           "maximum": 35791,
           "default": 5,
-          "description": "How often to refresh the active pull request list, in minutes."
+          "description": "How often to refresh both pull request lists, in minutes."
         }
       }
     },

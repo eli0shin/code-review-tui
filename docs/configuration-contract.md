@@ -53,7 +53,7 @@ A complete example is:
 }
 ```
 
-`github.pageSize` is optional, defaults to 25, and must be an integer from 1 to 100. It bounds the search for one page in either list. `github.search` and `reviewCommand` are required nonblank strings. `github.repositorySearch` is optional; when present, it must be a nonblank string with the same tokenization rules as `github.search`. It replaces `github.search` for the Review Queue while repository scope is on. When omitted, repository scope uses `github.search`. `github.refreshIntervalMinutes` is optional and defaults to 5. It must be an integer from 1 to 35791 minutes (the timer limit). It controls automatic polling of the active list, not details or update checks. My PRs uses the fixed search `is:pr author:@me state:open` for the active GitHub account; it does not add or replace configuration. `diffCommand`, `keyBindings`, and `config` are optional. When `diffCommand` is present, it must be a nonblank string. The created example omits `diffCommand`, so `openDiff` uses Lumen. The `config` object retains the updater settings supplied by the application shell.
+`github.pageSize` is optional, defaults to 25, and must be an integer from 1 to 100. It bounds the search for one page in either list. `github.search` and `reviewCommand` are required nonblank strings. `github.repositorySearch` is optional; when present, it must be a nonblank string with the same tokenization rules as `github.search`. It replaces `github.search` for the Review Queue while repository scope is on. When omitted, repository scope uses `github.search`. `github.refreshIntervalMinutes` is optional and defaults to 5. It must be an integer from 1 to 35791 minutes (the timer limit). It controls automatic polling of both lists, not details or update checks. The shown list polls its current page; the hidden list polls its first page, which switching lists shows. My PRs uses the fixed search `is:pr author:@me state:open` for the active GitHub account; it does not add or replace configuration. `diffCommand`, `keyBindings`, and `config` are optional. When `diffCommand` is present, it must be a nonblank string. The created example omits `diffCommand`, so `openDiff` uses Lumen. The `config` object retains the updater settings supplied by the application shell.
 
 Each omitted key-binding action gets the value shown in the example. A present action replaces its complete default list; lists do not merge. Each list must contain at least one binding.
 
@@ -121,7 +121,7 @@ The actions have these meanings:
 | `toggleRepositoryScope`   | `l`              | Toggle launch-repository scope for both lists when a list owns input.     |
 | `editReviewQueueSearch`   | `/`              | Edit the active Review Queue query for this session, not My PRs.          |
 | `filterRepositories`      | `f`              | Open the Repository Filter for the active list.                           |
-| `refresh`                 | `r`              | Restart the active list at page 1, or refresh the details modal.          |
+| `refresh`                 | `r`              | Refresh both lists, the active one from page 1, or refresh details.       |
 | `previousPullRequestPage` | `p`              | Load the previous PR page and reset the Cursor to the first row.          |
 | `nextPullRequestPage`     | `n`              | Load the next PR page, if available, and reset the Cursor.                |
 | `pagePrevious`            | `ctrl+u`         | Scroll details up by half of the current visible viewport.                |

@@ -26,8 +26,10 @@ import type {
   GitHubRepository,
   PullRequestDetailSources,
   PullRequestList,
+  PullRequestPageRequest,
 } from '../src/github/types.ts';
 import type { Herdr, HerdrResult } from '../src/tools/types.ts';
+import { trackIntervals } from './refresh-intervals.ts';
 
 notifyManager.setScheduler(queueMicrotask);
 notifyManager.setNotifyFunction(act);
@@ -132,6 +134,14 @@ function withPages(github: GitHub): ProductionGitHub {
         : result;
     },
   };
+}
+
+/** The loads of one list. The hidden list loads alongside the shown one. */
+function listLoads<Call extends readonly unknown[]>(
+  load: { readonly mock: { readonly calls: readonly Call[] } },
+  list: PullRequestList
+): Call[] {
+  return load.mock.calls.filter((call) => (call[1] ?? 'reviewQueue') === list);
 }
 
 const unusedLoadImages = async (): Promise<
@@ -401,7 +411,7 @@ describe('Review Queue list switching', () => {
     expect(border.indexOf('┐') - border.indexOf('┌') + 1).toBe(50);
     view.renderer.destroy();
   });
-  test('switches between independent search results, resets the Cursor, and refreshes the active list', async () => {
+  test('switches between independent search results, resets the Cursor, and refreshes both lists', async () => {
     const loadReviewQueue = jest.fn(
       async (_signal: AbortSignal, list = 'reviewQueue') =>
         success(
@@ -463,8 +473,15 @@ describe('Review Queue list switching', () => {
       secondPullRequest.url,
       expect.any(AbortSignal)
     );
+    const reviewQueueLoads = listLoads(loadReviewQueue, 'reviewQueue').length;
+    const authoredLoads = listLoads(loadReviewQueue, 'authored').length;
     await act(async () => view.mockInput.pressKey('r'));
-    expect(loadReviewQueue.mock.calls.at(-1)?.[1]).toBe('authored');
+    expect(listLoads(loadReviewQueue, 'reviewQueue')).toHaveLength(
+      reviewQueueLoads + 1
+    );
+    expect(listLoads(loadReviewQueue, 'authored')).toHaveLength(
+      authoredLoads + 1
+    );
     await act(async () => view.mockInput.pressKey('m'));
     const queueFrame = await view.waitForFrame((frame) =>
       frame.includes('Review requests All repositories 2 open')
@@ -769,28 +786,82 @@ describe('Review Queue page loading', () => {
     view.renderer.destroy();
   });
 
-  test('loads on mount, r, and the configured interval and cancels on unmount', async () => {
+  test('switches at once to My PRs refreshed while hidden', async () => {
     Object.defineProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT', {
       configurable: true,
       value: true,
     });
-    const initialQueue = Promise.withResolvers<GitHubResult<ReviewQueue>>();
-    const manualQueue = Promise.withResolvers<GitHubResult<ReviewQueue>>();
-    const timedQueue = Promise.withResolvers<GitHubResult<ReviewQueue>>();
-    const unmountedQueue = Promise.withResolvers<GitHubResult<ReviewQueue>>();
-    const queueLoads = [
-      initialQueue.promise,
-      manualQueue.promise,
-      timedQueue.promise,
-      unmountedQueue.promise,
+    const switchLoad = Promise.withResolvers<GitHubResult<ReviewQueue>>();
+    const authoredLoads = [
+      Promise.resolve(success([{ ...secondPullRequest, title: 'Old title' }])),
+      Promise.resolve(success([{ ...secondPullRequest, title: 'New title' }])),
+      switchLoad.promise,
     ];
-    let queueLoadIndex = 0;
-    const loadReviewQueue = jest.fn((_signal: AbortSignal) => {
-      const queueLoad = queueLoads[queueLoadIndex];
-      queueLoadIndex += 1;
-      return queueLoad;
+    let authoredLoadCount = 0;
+    const loadReviewQueue = jest.fn<GitHub['loadReviewQueue']>(
+      (_signal, list = 'reviewQueue') => {
+        if (list === 'reviewQueue') return Promise.resolve(success([]));
+        authoredLoadCount += 1;
+        return authoredLoads[authoredLoadCount - 1] ?? switchLoad.promise;
+      }
+    );
+    const intervals = trackIntervals();
+    const view = await createTestRenderer({ width: 80, height: 24 });
+    const root = createRoot(view.renderer);
+    act(() => {
+      root.render(
+        reviewQueuePage({
+          loadReviewQueue,
+          loadPullRequestDetails: pendingDetails,
+          async submitReview() {
+            throw new Error('No submission expected');
+          },
+        })
+      );
     });
-    const intervalSpy = jest.spyOn(globalThis, 'setInterval');
+    await view.waitForFrame((frame) => frame.includes('No reviews waiting'));
+    expect(listLoads(loadReviewQueue, 'authored')).toHaveLength(1);
+    await intervals.runRefreshes(5 * 60_000);
+    expect(listLoads(loadReviewQueue, 'authored')).toHaveLength(2);
+    await act(async () => view.mockInput.pressKey('m'));
+    await view.renderOnce();
+    const switched = view.captureCharFrame();
+    expect(switched).toContain('New title');
+    expect(switched).not.toContain('Fetching my PRs');
+    intervals.restore();
+    act(() => {
+      root.unmount();
+    });
+    view.renderer.destroy();
+  });
+
+  test('loads both lists on mount, r, and the configured interval and cancels on unmount', async () => {
+    Object.defineProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT', {
+      configurable: true,
+      value: true,
+    });
+    const loads: {
+      readonly list: PullRequestList;
+      readonly signal: AbortSignal;
+      readonly resolve: (result: GitHubResult<ReviewQueue>) => void;
+    }[] = [];
+    const loadReviewQueue = jest.fn(
+      (signal: AbortSignal, list: PullRequestList = 'reviewQueue') => {
+        const load = Promise.withResolvers<GitHubResult<ReviewQueue>>();
+        loads.push({ list, signal, resolve: load.resolve });
+        return load.promise;
+      }
+    );
+    const listsLoadedSince = (start: number) =>
+      loads
+        .slice(start)
+        .map(({ list }) => list)
+        .sort();
+    const resolveLoads = () =>
+      act(async () => {
+        for (const load of loads) load.resolve(success([]));
+      });
+    const intervals = trackIntervals();
     const github = {
       loadReviewQueue,
       async loadPullRequestDetails() {
@@ -825,37 +896,27 @@ describe('Review Queue page loading', () => {
         .find((line) => line.includes(reviewTitle))
         ?.indexOf(reviewTitle)
     ).toBe(Math.floor((80 - reviewTitle.length) / 2));
-    expect(loadReviewQueue).toHaveBeenCalledTimes(1);
+    expect(listsLoadedSince(0)).toEqual(['authored', 'reviewQueue']);
 
-    await act(async () => initialQueue.resolve(success([])));
+    await resolveLoads();
     await view.waitForFrame((frame) => frame.includes('No reviews waiting'));
     await act(async () => view.mockInput.pressKey('r'));
-    expect(loadReviewQueue).toHaveBeenCalledTimes(2);
-    await act(async () => manualQueue.resolve(success([])));
+    expect(listsLoadedSince(2)).toEqual(['authored', 'reviewQueue']);
+    await resolveLoads();
 
-    const intervalCall = intervalSpy.mock.calls.find(
-      ([, delay]) => delay === 7 * 60_000
-    );
-    expect(intervalCall).toBeDefined();
-    const intervalCallback = intervalCall?.[0];
-    if (typeof intervalCallback !== 'function') {
-      throw new Error('The query refresh interval callback is missing');
-    }
-    await act(async () => {
-      intervalCallback();
-      await Promise.resolve();
-    });
-    expect(loadReviewQueue).toHaveBeenCalledTimes(3);
-    await act(async () => timedQueue.resolve(success([])));
+    await intervals.runRefreshes(7 * 60_000);
+    expect(listsLoadedSince(4)).toEqual(['authored', 'reviewQueue']);
+    await resolveLoads();
 
     await act(async () => view.mockInput.pressKey('r'));
-    expect(loadReviewQueue).toHaveBeenCalledTimes(4);
-    const activeSignal = loadReviewQueue.mock.calls[3][0];
-    expect(activeSignal.aborted).toBe(false);
+    expect(listsLoadedSince(6)).toEqual(['authored', 'reviewQueue']);
+    const activeSignals = loads.slice(6).map(({ signal }) => signal);
+    expect(activeSignals.some((signal) => signal.aborted)).toBe(false);
     act(() => {
       root.unmount();
     });
-    expect(activeSignal.aborted).toBe(true);
+    expect(activeSignals.every((signal) => signal.aborted)).toBe(true);
+    intervals.restore();
     view.renderer.destroy();
   });
 
@@ -2184,12 +2245,19 @@ describe('Pull request detail actions', () => {
     ],
   ] as const) {
     test(`${name} actions use the captured detail target after the queue changes`, async () => {
-      const intervalSpy = jest.spyOn(globalThis, 'setInterval');
-      intervalSpy.mockClear();
-      const loadReviewQueue = jest
-        .fn<GitHub['loadReviewQueue']>()
-        .mockResolvedValueOnce(success([pullRequest, secondPullRequest]))
-        .mockResolvedValue(success([secondPullRequest]));
+      const intervals = trackIntervals();
+      let reviewQueueLoads = 0;
+      const loadReviewQueue = jest.fn<GitHub['loadReviewQueue']>(
+        async (_signal, list = 'reviewQueue') => {
+          if (list !== 'reviewQueue') return success([]);
+          reviewQueueLoads += 1;
+          return success(
+            reviewQueueLoads === 1
+              ? [pullRequest, secondPullRequest]
+              : [secondPullRequest]
+          );
+        }
+      );
       const loadPullRequestDetails = jest.fn(async () =>
         detailSources(pullRequestDetails('Captured action target'))
       );
@@ -2215,15 +2283,9 @@ describe('Pull request detail actions', () => {
       await view.waitForFrame((frame) =>
         frame.includes('Captured action target')
       );
-      const interval = intervalSpy.mock.calls.find(
-        ([, delay]) => delay === 5 * 60_000
-      )?.[0];
-      expect(typeof interval).toBe('function');
-      await act(async () => {
-        if (typeof interval === 'function') interval();
-      });
-      expect(loadReviewQueue).toHaveBeenCalledTimes(2);
-      intervalSpy.mockRestore();
+      await intervals.runRefreshes(5 * 60_000);
+      expect(listLoads(loadReviewQueue, 'reviewQueue')).toHaveLength(2);
+      intervals.restore();
 
       for (const action of [
         'openInBrowser',
@@ -2273,7 +2335,7 @@ describe('Pull request detail actions', () => {
         expect.any(AbortSignal)
       );
       expect(loadPullRequestDetails).toHaveBeenCalledTimes(2);
-      expect(loadReviewQueue).toHaveBeenCalledTimes(3);
+      expect(listLoads(loadReviewQueue, 'reviewQueue')).toHaveLength(3);
       expect(openPullRequestInBrowser).toHaveBeenCalledTimes(1);
       expect(openDiff).toHaveBeenCalledTimes(1);
       expect(openReviewCommand).toHaveBeenCalledTimes(1);
@@ -2612,7 +2674,9 @@ describe('Review Submission', () => {
         _signal: AbortSignal,
         _list?: PullRequestList,
         _search?: readonly string[],
-        _repository?: GitHubRepository
+        _repository?: GitHubRepository,
+        _page?: PullRequestPageRequest,
+        _repositoryFilter?: readonly string[]
       ) => success([pullRequest])
     );
     const submitReview = jest.fn(async () => success(undefined));
@@ -2645,14 +2709,14 @@ describe('Review Submission', () => {
     await act(view.mockInput.pressEnter);
     await view.waitForFrame((frame) => frame.includes('Scoped details'));
     await act(async () => view.mockInput.pressKey('l'));
-    expect(loadReviewQueue).toHaveBeenCalledTimes(2);
+    expect(listLoads(loadReviewQueue, 'reviewQueue')).toHaveLength(2);
     await act(view.mockInput.pressEscape);
     await view.waitForFrame((frame) => !frame.includes('Scoped details'));
     await act(async () => view.mockInput.pressKey('s'));
     await view.waitForFrame((frame) => frame.includes('Ctrl+A Approve'));
     await act(async () => view.mockInput.typeText('local feedback'));
     await view.waitForFrame((frame) => frame.includes('local feedback'));
-    expect(loadReviewQueue).toHaveBeenCalledTimes(2);
+    expect(listLoads(loadReviewQueue, 'reviewQueue')).toHaveLength(2);
     await act(async () => view.mockInput.pressKey('c', { ctrl: true }));
     const completed = await view.waitForFrame(
       (frame) => !frame.includes('Ctrl+A Approve')
@@ -2660,15 +2724,15 @@ describe('Review Submission', () => {
     expect(completed).toContain('Review requests acme/widgets 1 open');
     expect(completed).not.toContain('Commented on');
     expect(submitReview).toHaveBeenCalledTimes(1);
-    expect(loadReviewQueue).toHaveBeenCalledTimes(3);
-    expect(loadReviewQueue).toHaveBeenLastCalledWith(
+    expect(listLoads(loadReviewQueue, 'reviewQueue')).toHaveLength(3);
+    expect(listLoads(loadReviewQueue, 'reviewQueue').at(-1)).toEqual([
       expect.any(AbortSignal),
       'reviewQueue',
       ['is:pr', 'review-requested:@me', 'state:open'],
       { nameWithOwner: 'acme/widgets', hostname: 'github.com' },
       { size: 25 },
-      []
-    );
+      [],
+    ]);
     view.renderer.destroy();
   });
   test('submits an exact multiline comment to the captured target and refreshes', async () => {
@@ -2740,25 +2804,28 @@ describe('Review Submission', () => {
     );
     expect(complete).not.toContain('Commented on');
     expect(complete).not.toContain('Refreshing');
-    expect(loadReviewQueue).toHaveBeenCalledTimes(2);
+    expect(listLoads(loadReviewQueue, 'reviewQueue')).toHaveLength(2);
     view.renderer.destroy();
   });
 
   test('shows a refresh failure after submission like any refresh failure', async () => {
     let loadCount = 0;
-    const loadReviewQueue = jest.fn(async () => {
-      loadCount += 1;
-      if (loadCount === 1 || loadCount === 3) return success([pullRequest]);
-      return {
-        ok: false,
-        failure: {
-          kind: 'exit',
-          operation: 'reviewQueue',
-          exitCode: 1,
-          stderr: `refresh-${'x'.repeat(45)}-TAIL`,
-        },
-      } as const;
-    });
+    const loadReviewQueue = jest.fn<GitHub['loadReviewQueue']>(
+      async (_signal, list = 'reviewQueue') => {
+        if (list !== 'reviewQueue') return success([]);
+        loadCount += 1;
+        if (loadCount === 1 || loadCount === 3) return success([pullRequest]);
+        return {
+          ok: false,
+          failure: {
+            kind: 'exit',
+            operation: 'reviewQueue',
+            exitCode: 1,
+            stderr: `refresh-${'x'.repeat(45)}-TAIL`,
+          },
+        } as const;
+      }
+    );
     const github = {
       loadReviewQueue,
       loadPullRequestDetails: pendingDetails,
@@ -2791,7 +2858,7 @@ describe('Review Submission', () => {
       (frame) => !frame.includes('refresh-')
     );
     expect(refreshed).toContain(pullRequest.title);
-    expect(loadReviewQueue).toHaveBeenCalledTimes(3);
+    expect(listLoads(loadReviewQueue, 'reviewQueue')).toHaveLength(3);
     view.renderer.destroy();
   });
 
@@ -3079,7 +3146,8 @@ describe.each(terminalPalettes)(
       const loads = [initialLoad.promise, failedRefresh.promise];
       let loadIndex = 0;
       const github = {
-        async loadReviewQueue() {
+        async loadReviewQueue(_signal: AbortSignal, list = 'reviewQueue') {
+          if (list !== 'reviewQueue') return success([]);
           const result = loads[loadIndex];
           loadIndex += 1;
           return result;
